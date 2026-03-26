@@ -25,20 +25,66 @@ except ImportError:
 
 # ---------------------------------------------------------------------------
 # Hash patterns: (name, regex)
+# Lengths: MD5/NTLM/MD4=32, SHA1/RIPEMD160=40, SHA224=56, SHA256/SHA3-256=64,
+#          SHA384=96, SHA512/SHA3-512/Whirlpool=128
 # ---------------------------------------------------------------------------
 _HASH_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("MD5",    re.compile(r"\b[0-9a-fA-F]{32}\b")),
     ("SHA1",   re.compile(r"\b[0-9a-fA-F]{40}\b")),
+    ("SHA224", re.compile(r"\b[0-9a-fA-F]{56}\b")),
     ("SHA256", re.compile(r"\b[0-9a-fA-F]{64}\b")),
+    ("SHA384", re.compile(r"\b[0-9a-fA-F]{96}\b")),
     ("SHA512", re.compile(r"\b[0-9a-fA-F]{128}\b")),
     ("bcrypt", re.compile(r"\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}")),
-    ("NTLM",   re.compile(r"\b[0-9a-fA-F]{32}\b")),   # same as MD5 length
+    ("NTLM",   re.compile(r"\b[0-9a-fA-F]{32}\b")),   # same length as MD5
     ("MySQL",  re.compile(r"\*[0-9A-F]{40}\b")),
     ("Cisco7", re.compile(r"\b(?:[0-9]{2}[0-9a-fA-F]{2})+\b")),
 ]
 
+# hashcat mode for each hash type (-m argument)
+_HASHCAT_MODES: dict[str, int] = {
+    "MD5":     0,
+    "SHA1":    100,
+    "SHA224":  1300,
+    "SHA256":  1400,
+    "SHA384":  10800,
+    "SHA512":  1700,
+    "NTLM":    1000,
+    "MySQL":   300,
+    "bcrypt":  3200,
+    # SHA3 variants (same hex length as SHA2 — reported under SHA256/SHA512)
+    "SHA3-256": 17300,
+    "SHA3-512": 17600,
+    # RIPEMD-160 (same hex length as SHA1)
+    "RIPEMD160": 6000,
+}
+
 # Flag prefixes for known-plaintext XOR
 _FLAG_PREFIXES = [b"CTF{", b"flag{", b"HTB{", b"picoCTF{", b"DUCTF{", b"FLAG{"]
+
+
+def _xor_flag_is_clean(text: str, flag_pattern: re.Pattern) -> bool:
+    """Return True only when the matched flag has plausible content between braces.
+
+    Rejects XOR false-positives where the recovered plaintext starts with a
+    known prefix (e.g. ``flag{``) but the content inside the braces contains
+    whitespace, control characters, or replacement characters (\\ufffd) —
+    all hallmarks of garbage produced by XOR-ing random-key ciphertext with a
+    known-plaintext prefix.
+    """
+    m = flag_pattern.search(text)
+    if not m:
+        return False
+    matched = m.group(0)
+    brace_open = matched.find("{")
+    brace_close = matched.rfind("}")
+    if brace_open < 0 or brace_close <= brace_open:
+        return False
+    content = matched[brace_open + 1 : brace_close]
+    if not content:
+        return False
+    # All chars must be non-whitespace printable ASCII (0x21–0x7e)
+    return all(0x21 <= ord(c) <= 0x7E for c in content)
 
 # Built-in CTF-common password list
 _CTF_PASSWORDS = [
@@ -84,6 +130,30 @@ def _ntlm(s: str) -> str:
         pass
     # Pure Python MD4 fallback (minimal implementation)
     return _md4_pure(raw)
+
+
+def _sha224(s: str) -> str:
+    return hashlib.sha224(s.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _sha384(s: str) -> str:
+    return hashlib.sha384(s.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _sha3_256(s: str) -> str:
+    return hashlib.sha3_256(s.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _sha3_512(s: str) -> str:
+    return hashlib.sha3_512(s.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _ripemd160(s: str) -> str:
+    try:
+        h = hashlib.new("ripemd160", s.encode("utf-8", errors="replace"))
+        return h.hexdigest()
+    except ValueError:
+        return ""   # not available on all OpenSSL builds
 
 
 def _mysql_hash(s: str) -> str:
@@ -157,6 +227,23 @@ def _md4_pure(data: bytes) -> str:
 # Wordlist loading
 # ---------------------------------------------------------------------------
 
+def _register_cracked_hash(session, plaintext: str, hash_val: str) -> None:
+    """Store a cracked hash plaintext in the session KeyRegistry."""
+    if session is None or not hasattr(session, "key_registry"):
+        return
+    try:
+        from core.key_registry import KeyCandidate
+        session.key_registry.register(KeyCandidate(
+            value=plaintext,
+            source_finding_id=hash_val[:16],
+            key_type="generic",
+            confidence=0.95,
+            context=f"Cracked from hash {hash_val[:16]}...",
+        ))
+    except Exception:
+        pass
+
+
 def _load_bundled_wordlist() -> list[str]:
     """Load the bundled rockyou_top1000.txt wordlist."""
     wl_path = Path(__file__).parent.parent / "wordlists" / "rockyou_top1000.txt"
@@ -194,12 +281,15 @@ class CryptoAnalyzer(Analyzer):
         **_kw,
     ) -> List[Finding]:
         findings: List[Finding] = []
+        session = _kw.get("session")
 
         # Extract strings for hash identification and as cracking candidates
         strings = run_strings(path, min_len=16)
 
         # Hash identification + cracking
-        findings.extend(self._identify_and_crack_hashes(path, flag_pattern, strings))
+        findings.extend(self._identify_and_crack_hashes(
+            path, flag_pattern, strings, depth, session,
+        ))
 
         # Known-plaintext XOR recovery
         if depth == "deep":
@@ -214,21 +304,26 @@ class CryptoAnalyzer(Analyzer):
         path: str,
         flag_pattern: re.Pattern,
         strings: list[str],
+        depth: str = "fast",
+        session=None,
     ) -> List[Finding]:
         findings: List[Finding] = []
         seen: set[str] = set()
 
-        # Strings extracted from this file — also used as cracking candidates
-        file_strings = run_strings(path, min_len=4)
-        file_candidates = [(s.strip(), "extracted-string") for s in file_strings if s.strip()]
-
-        # Build crack candidate list (wordlist + CTF passwords + file strings)
-        bundled = [(w.strip(), "wordlist") for w in _load_bundled_wordlist() if w.strip()]
-        custom = [(w.strip(), "custom-wordlist") for w in _load_custom_wordlist() if w.strip()]
+        # In fast mode only try the small built-in CTF password list.
+        # In deep mode add the full bundled + custom wordlists and file strings.
         builtin = [(p, "built-in") for p in _CTF_PASSWORDS]
-        # Add filename without extension as a candidate
         stem = Path(path).stem
-        all_candidates = bundled + custom + builtin + [(stem, "filename")] + file_candidates
+        stem_candidates = [(stem, "filename")]
+
+        if depth == "deep":
+            bundled = [(w.strip(), "wordlist") for w in _load_bundled_wordlist() if w.strip()]
+            custom  = [(w.strip(), "custom-wordlist") for w in _load_custom_wordlist() if w.strip()]
+            file_strings = run_strings(path, min_len=4)
+            file_candidates = [(s.strip(), "extracted-string") for s in file_strings if s.strip()]
+            all_candidates = builtin + stem_candidates + bundled + custom + file_candidates
+        else:
+            all_candidates = builtin + stem_candidates
 
         for s in strings:
             for hash_name, pattern in _HASH_PATTERNS:
@@ -264,13 +359,32 @@ class CryptoAnalyzer(Analyzer):
                     crack_result = self._crack_hash(val, hash_name, all_candidates)
                     if crack_result:
                         plaintext, source = crack_result
+                        fm = self._check_flag(plaintext, flag_pattern)
                         findings.append(self._finding(
                             path,
                             f"{hash_name} hash cracked",
                             f"Hash: {val}\nPlaintext: {plaintext}\nSource: {source}",
                             severity="HIGH",
+                            flag_match=fm,
                             confidence=0.99,
                         ))
+                        # Register the plaintext in KeyRegistry for cross-file correlation
+                        _register_cracked_hash(session, plaintext, val)
+                    elif depth == "deep":
+                        # Emit hashcat template for manual cracking
+                        hc_mode = _HASHCAT_MODES.get(hash_name)
+                        if hc_mode is not None:
+                            findings.append(self._finding(
+                                path,
+                                f"{hash_name} hash uncracked — hashcat template",
+                                (
+                                    f"Hash: {val}\n"
+                                    f"hashcat -m {hc_mode} -a 0 '{val}' rockyou.txt\n"
+                                    f"hashcat -m {hc_mode} -a 3 '{val}' ?a?a?a?a?a?a?a?a"
+                                ),
+                                severity="MEDIUM",
+                                confidence=0.60,
+                            ))
 
         return findings
 
@@ -300,12 +414,15 @@ class CryptoAnalyzer(Analyzer):
         for candidate, source in candidates:
             if not candidate:
                 continue
-            # Determine which hash functions to check
             if hash_name == "MD5" and _md5(candidate) == hash_lower:
                 return candidate, source
             if hash_name == "SHA1" and _sha1(candidate) == hash_lower:
                 return candidate, source
+            if hash_name == "SHA224" and _sha224(candidate) == hash_lower:
+                return candidate, source
             if hash_name == "SHA256" and _sha256(candidate) == hash_lower:
+                return candidate, source
+            if hash_name == "SHA384" and _sha384(candidate) == hash_lower:
                 return candidate, source
             if hash_name == "SHA512" and _sha512(candidate) == hash_lower:
                 return candidate, source
@@ -313,8 +430,20 @@ class CryptoAnalyzer(Analyzer):
                 return candidate, source
             if hash_name == "MySQL" and _mysql_hash(candidate) == hash_val.upper():
                 return candidate, source
-            # MD5 and NTLM share the same length pattern — try both
+            # Ambiguous-length alternatives:
+            # MD5 and NTLM share 32-hex — try both directions
             if hash_name == "NTLM" and _md5(candidate) == hash_lower:
+                return candidate, source
+            # SHA1 and RIPEMD-160 share 40-hex
+            if hash_name == "SHA1":
+                r = _ripemd160(candidate)
+                if r and r == hash_lower:
+                    return candidate, source
+            # SHA256 and SHA3-256 share 64-hex
+            if hash_name == "SHA256" and _sha3_256(candidate) == hash_lower:
+                return candidate, source
+            # SHA512 and SHA3-512 share 128-hex
+            if hash_name == "SHA512" and _sha3_512(candidate) == hash_lower:
                 return candidate, source
 
         return None
@@ -337,7 +466,7 @@ class CryptoAnalyzer(Analyzer):
                 text = decrypted.decode("utf-8", errors="replace")
             except Exception:
                 continue
-            if self._check_flag(text, flag_pattern):
+            if self._check_flag(text, flag_pattern) and _xor_flag_is_clean(text, flag_pattern):
                 findings.append(self._finding(
                     path,
                     f"Known-plaintext XOR recovery with prefix {prefix!r}",

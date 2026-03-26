@@ -96,6 +96,45 @@ _CODEVIEW_HEADER_SIZE = 24
 # PE resource type constant for raw binary data blobs
 _RT_RCDATA = 10
 
+# ---------------------------------------------------------------------------
+# Packer detection constants
+# ---------------------------------------------------------------------------
+
+# Section names used by known packers
+_PACKER_SECTION_NAMES: dict[str, str] = {
+    "UPX0":    "UPX packer",
+    "UPX1":    "UPX packer",
+    "UPX2":    "UPX packer",
+    ".MPRESS1":"MPRESS packer",
+    ".MPRESS2":"MPRESS packer",
+    "themida": "Themida/WinLicense protector",
+    ".winlice":"Themida/WinLicense protector",
+    ".vmp0":   "VMProtect protector",
+    ".vmp1":   "VMProtect protector",
+    ".nsp0":   "NsPack packer",
+    ".nsp1":   "NsPack packer",
+    ".petite": "Petite packer",
+    "PEBundle":"PEBundle",
+    "PELock":  "PELock protector",
+}
+
+# Known packer stub byte signatures (searched at file offset 0x200+ to skip headers)
+# Each: (bytes, packer_name)
+_PACKER_BYTE_SIGS: list[tuple[bytes, str]] = [
+    # MPRESS: pushad + call $+5 prologue
+    (bytes([0x60, 0xe8, 0x00, 0x00, 0x00, 0x00]), "MPRESS packer"),
+    # ASPack: pushad at entry with distinctive byte pattern
+    (bytes([0x60, 0xe8, 0x03, 0x00, 0x00, 0x00]), "ASPack packer"),
+    # Generic packer stub: pushad (0x60) + call rel32 near start
+    # (only flagged if import count is also low, handled in _check_packer_indicators)
+]
+
+# Entropy threshold above which a section is considered packed/encrypted
+_HIGH_ENTROPY_THRESHOLD = 7.0
+
+# Minimum import count below which a PE is suspicious (packers resolve imports at runtime)
+_MIN_SAFE_IMPORT_COUNT = 3
+
 
 # ---------------------------------------------------------------------------
 # Module-level helper functions
@@ -148,6 +187,15 @@ def _compute_confidence(text: str, flag_pattern: re.Pattern) -> float:
     return 0.0
 
 
+def _shannon_entropy(data: bytes) -> float:
+    """Return the Shannon entropy of *data* in bits per byte (0.0–8.0)."""
+    if not data:
+        return 0.0
+    counts = Counter(data)
+    n = len(data)
+    return -sum((c / n) * math.log2(c / n) for c in counts.values() if c > 0)
+
+
 def _rva_to_file_offset(rva: int, sections_raw: List[Tuple[int, int, int]]) -> int:
     """Convert a PE RVA to a file offset using (virtual_addr, raw_offset, raw_size) tuples."""
     for va, raw_off, raw_size in sections_raw:
@@ -188,6 +236,10 @@ class BinaryAnalyzer(Analyzer):
             if pe_hdr:
                 findings.append(pe_hdr)
             sections = self._parse_pe_sections(data)
+
+        # Packer / protector detection
+        if sections or fmt:
+            findings.extend(self._check_packer_indicators(path, fmt, data, sections))
 
         # Apply decoding techniques to sections
         if sections:
@@ -233,9 +285,9 @@ class BinaryAnalyzer(Analyzer):
         strings_all = run_strings(path, min_len=3) if depth == "deep" else run_strings(path, min_len=4)
         findings.extend(self._detect_format_strings(path, strings_all, data, sections, fmt))
 
-        # angr symbolic execution (deep mode only, optional)
-        if depth == "deep" and fmt == "ELF":
-            findings.extend(self._angr_analysis(path))
+        # angr symbolic execution (deep mode only, ELF + PE)
+        if depth == "deep" and fmt in ("ELF", "PE"):
+            findings.extend(self._angr_analysis(path, data, flag_pattern, depth))
 
         return findings
 
@@ -286,6 +338,157 @@ class BinaryAnalyzer(Analyzer):
             )
         except Exception as exc:
             return self._finding(path, "PE parse error", str(exc), confidence=0.2)
+
+    # ------------------------------------------------------------------
+    # Packer / obfuscation detection
+    # ------------------------------------------------------------------
+
+    def _check_packer_indicators(
+        self,
+        path: str,
+        fmt: str,
+        data: bytes,
+        sections: List[_SectionInfo],
+    ) -> List[Finding]:
+        """Detect packer and protector indicators via four signals.
+
+        Signal 1 — Known packer section names:
+            Section names like UPX0, .MPRESS1, .vmp0 immediately identify
+            the packer, no further analysis needed.
+
+        Signal 2 — High section entropy:
+            Legitimate executable sections (.text) have entropy ≈ 5–6.5.
+            Packed/encrypted sections exceed 7.0.  We skip tiny sections
+            (< 512 bytes) and pure string sections (.rodata, .rdata) since
+            these are naturally dense with printable ASCII.
+
+        Signal 3 — Sparse import table (PE only):
+            Packers resolve imports dynamically at runtime using
+            LoadLibraryA + GetProcAddress, leaving the static import table
+            nearly empty (< 3 entries).  Combined with high entropy this is
+            a strong packed-binary indicator.
+
+        Signal 4 — Known byte signatures:
+            Short byte sequences at the binary entry region that uniquely
+            identify known packer stubs (MPRESS pushad+call, ASPack, etc.).
+        """
+        findings: List[Finding] = []
+        indicators: list[str] = []
+
+        # ------------------------------------------------------------------ #
+        # Signal 1: Known packer section names                                 #
+        # ------------------------------------------------------------------ #
+        for sec in sections:
+            packer = _PACKER_SECTION_NAMES.get(sec.name.strip())
+            if packer:
+                indicators.append(f"section name '{sec.name}' → {packer}")
+
+        # ------------------------------------------------------------------ #
+        # Signal 2: High-entropy sections                                      #
+        # ------------------------------------------------------------------ #
+        skip_names = {".rodata", ".rdata", ".rsrc", ".reloc", "[overlay]"}
+        for sec in sections:
+            if sec.name in skip_names or len(sec.data) < 512:
+                continue
+            ent = _shannon_entropy(sec.data)
+            if ent >= _HIGH_ENTROPY_THRESHOLD:
+                indicators.append(
+                    f"section '{sec.name}': entropy {ent:.2f} bits/byte "
+                    f"(≥ {_HIGH_ENTROPY_THRESHOLD} — likely packed/encrypted)"
+                )
+
+        # ------------------------------------------------------------------ #
+        # Signal 3: Sparse PE import table                                     #
+        # ------------------------------------------------------------------ #
+        if fmt == "PE":
+            try:
+                pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+                opt_magic = struct.unpack_from("<H", data, pe_off + 24)[0]
+                # Import DataDirectory: PE32 offset 104, PE32+ offset 120
+                imp_dd_off = pe_off + 24 + (104 if opt_magic == 0x10b else 120)
+                imp_rva = struct.unpack_from("<I", data, imp_dd_off)[0]
+                if imp_rva:
+                    # Count ImportDescriptors (each 20 bytes; null terminator)
+                    # Use raw scan: count non-zero OriginalFirstThunk entries
+                    sections_raw = [
+                        (
+                            struct.unpack_from("<I", data, pe_off + 24 +
+                                              (pe_off + 20) * 0 + 40 * i + 12)[0],
+                            struct.unpack_from("<I", data, pe_off + 24 +
+                                              (pe_off + 20) * 0 + 40 * i + 20)[0],
+                            struct.unpack_from("<I", data, pe_off + 24 +
+                                              (pe_off + 20) * 0 + 40 * i + 16)[0],
+                        )
+                        for i in range(min(
+                            struct.unpack_from("<H", data, pe_off + 6)[0],
+                            _MAX_SECTIONS_PARSED,
+                        ))
+                    ]
+                    imp_off = _rva_to_file_offset(imp_rva, sections_raw)
+                    dll_count = 0
+                    if imp_off > 0:
+                        pos = imp_off
+                        while pos + 20 <= len(data):
+                            orig = struct.unpack_from("<I", data, pos)[0]
+                            name_rva = struct.unpack_from("<I", data, pos + 12)[0]
+                            if orig == 0 and name_rva == 0:
+                                break
+                            dll_count += 1
+                            pos += 20
+                    if 0 < dll_count < _MIN_SAFE_IMPORT_COUNT:
+                        indicators.append(
+                            f"only {dll_count} imported DLL(s) — packers typically "
+                            "resolve imports dynamically at runtime"
+                        )
+            except Exception:
+                pass
+
+        # ------------------------------------------------------------------ #
+        # Signal 4: Known byte signatures                                      #
+        # ------------------------------------------------------------------ #
+        search_region = data[0x200:0x200 + 0x1000] if len(data) > 0x200 else b""
+        for sig, packer_name in _PACKER_BYTE_SIGS:
+            if sig in search_region:
+                off = data.find(sig, 0x200)
+                indicators.append(
+                    f"packer stub signature ({packer_name}) at file offset 0x{off:x}"
+                )
+
+        if not indicators:
+            return findings
+
+        # ------------------------------------------------------------------ #
+        # Emit findings                                                         #
+        # ------------------------------------------------------------------ #
+        detail_lines = [
+            f"{len(indicators)} packer indicator(s) found:",
+            "",
+        ]
+        for ind in indicators:
+            detail_lines.append(f"  • {ind}")
+
+        detail_lines += [
+            "",
+            "Impact: static analysis may be unreliable — the real code is",
+            "unpacked at runtime.  Unpack the binary first:",
+            "  UPX:   upx -d ./binary",
+            "  Other: run under a debugger and dump memory after the stub executes",
+            "         (set a breakpoint at the OEP — original entry point).",
+            "",
+            "Finding the OEP:",
+            "  1. Load in x64dbg / GDB",
+            "  2. Set a hardware breakpoint on the first PUSH in the stub",
+            "  3. Run; when the packer calls the OEP, dump with PE-bear / pmap",
+        ]
+
+        findings.append(self._finding(
+            path,
+            f"Packer/protector detected ({len(indicators)} indicator(s))",
+            "\n".join(detail_lines),
+            severity="HIGH",
+            confidence=min(0.60 + len(indicators) * 0.10, 0.95),
+        ))
+        return findings
 
     # ------------------------------------------------------------------
     # Section parsers
@@ -1154,81 +1357,291 @@ class BinaryAnalyzer(Analyzer):
     # angr symbolic execution (optional)
     # ------------------------------------------------------------------
 
-    def _angr_analysis(self, path: str) -> List[Finding]:
+    # Token sets used to classify functions by name
+    _ANGR_WIN_TOKENS  = frozenset({"win", "flag", "get_flag", "print_flag",
+                                    "success", "correct", "congrats"})
+    _ANGR_FAIL_TOKENS = frozenset({"lose", "fail", "wrong", "incorrect",
+                                    "bad", "invalid", "exit"})
+
+    # Byte strings that indicate a "success" path when found on stdout
+    _ANGR_SUCCESS_KWS = [b"correct", b"congrats", b"congratulations",
+                         b"you win", b"well done", b"flag{", b"success"]
+    _ANGR_FAIL_KWS    = [b"wrong", b"incorrect", b"invalid",
+                         b"try again", b"nope", b"bad "]
+
+    def _angr_analysis(
+        self,
+        path: str,
+        data: bytes,
+        flag_re: re.Pattern,
+        depth: str,
+    ) -> List[Finding]:
+        """Multi-strategy angr symbolic execution for CTF flag extraction.
+
+        Signal hierarchy
+        ----------------
+        1. Named win/fail functions  — fast when symbols are present.
+        2. Success/fail string xrefs — VEX IR constant scan maps string VAs
+           back to the basic block that loads them.
+        3. Stdout content filter     — fallback when no address targets exist;
+           halts any state whose stdout matches a success/fail keyword.
+
+        Input vectors
+        -------------
+        Attempt 1 — ``stdin``: the most common CTF pattern (``./binary``).
+        Attempt 2 — ``argv[1]``: second most common (``./binary <flag>``).
+        Each attempt runs in a daemon thread bounded by *TIMEOUT* seconds so
+        the analysis never hangs the pipeline indefinitely.
+
+        Output
+        ------
+        On success: HIGH finding with concrete input (str + hex), program
+        stdout, a reproduce shell command, and a GDB invocation string.
+        ``flag_match`` is set when the flag pattern appears in the input or
+        stdout.  On total failure: a single INFO finding with diagnostics.
         """
-        Use angr to find paths to win/flag/system functions and report
-        symbolic constraints on stdin.  Gracefully degrades if angr is not installed.
-        """
-        findings: List[Finding] = []
+        import threading
 
         if not _ANGR_AVAILABLE:
-            findings.append(self._finding(
-                path,
-                "Symbolic execution skipped (angr not installed)",
-                "Install angr: pip install angr",
-                severity="INFO",
-                confidence=0.2,
-            ))
-            return findings
+            return []   # already logged at import; no noise here
 
+        TIMEOUT = 60 if depth == "deep" else 25
+
+        # ------------------------------------------------------------------ #
+        # Load project                                                         #
+        # ------------------------------------------------------------------ #
         try:
             proj = _angr.Project(path, auto_load_libs=False)
-            cfg = proj.analyses.CFGFast()
-
-            # Look for functions named win, flag, system, execve, etc.
-            target_names = {"win", "flag", "system", "execve", "shell", "get_flag"}
-            targets = []
-            for func in cfg.kb.functions.values():
-                if func.name and any(t in func.name.lower() for t in target_names):
-                    targets.append(func)
-
-            if not targets:
-                findings.append(self._finding(
-                    path,
-                    "angr: no obvious win/flag function found",
-                    "CFG analysis completed; no functions matching win/flag/system pattern.",
-                    severity="INFO",
-                    confidence=0.3,
-                ))
-                return findings
-
-            for target_func in targets[:3]:
-                state = proj.factory.entry_state(
-                    stdin=_angr.SimFileStream,
-                )
-                simgr = proj.factory.simgr(state)
-                try:
-                    simgr.explore(find=target_func.addr, num_find=1)
-                except Exception:
-                    pass
-
-                if simgr.found:
-                    found_state = simgr.found[0]
-                    try:
-                        stdin_bytes = found_state.posix.stdin.load(0, found_state.posix.stdin.size)
-                        stdin_concrete = found_state.solver.eval(stdin_bytes, cast_to=bytes)
-                        constraint_str = stdin_concrete.decode("utf-8", errors="replace")[:200]
-                    except Exception:
-                        constraint_str = "(could not concretize stdin)"
-
-                    findings.append(self._finding(
-                        path,
-                        f"angr: path found to {target_func.name}() at 0x{target_func.addr:x}",
-                        f"Stdin constraint: {constraint_str!r}",
-                        severity="HIGH",
-                        confidence=0.85,
-                    ))
-
         except Exception as exc:
-            findings.append(self._finding(
-                path,
-                "angr analysis failed",
-                str(exc),
-                severity="INFO",
-                confidence=0.1,
-            ))
+            return [self._finding(
+                path, "angr: project load failed", str(exc),
+                severity="INFO", confidence=0.1,
+            )]
 
-        return findings
+        # ------------------------------------------------------------------ #
+        # CFGFast — needed for function/block enumeration                      #
+        # ------------------------------------------------------------------ #
+        cfg = None
+        try:
+            cfg = proj.analyses.CFGFast(normalize=True, show_progressbar=False)
+        except Exception:
+            pass   # fall through to stdout-filter strategy
+
+        find_addrs: set[int] = set()
+        avoid_addrs: set[int] = set()
+
+        # ------------------------------------------------------------------ #
+        # Signal 1: Named win / fail functions                                 #
+        # ------------------------------------------------------------------ #
+        if cfg:
+            for func in cfg.kb.functions.values():
+                name = (func.name or "").lower()
+                if any(t in name for t in self._ANGR_WIN_TOKENS):
+                    find_addrs.add(func.addr)
+                elif any(t in name for t in self._ANGR_FAIL_TOKENS):
+                    avoid_addrs.add(func.addr)
+
+        # ------------------------------------------------------------------ #
+        # Signal 2: Success/fail string → basic-block xref                    #
+        # Scan VEX IR constants in every block for addresses that match where  #
+        # a success/fail byte string lives in loader memory.                  #
+        # ------------------------------------------------------------------ #
+        if cfg and not find_addrs:
+            # Collect VAs of known success/fail strings in the loaded binary
+            success_vas: set[int] = set()
+            fail_vas:    set[int] = set()
+            for kw in self._ANGR_SUCCESS_KWS:
+                for va in proj.loader.memory.find(kw):
+                    success_vas.add(va)
+            for kw in self._ANGR_FAIL_KWS:
+                for va in proj.loader.memory.find(kw):
+                    fail_vas.add(va)
+
+            if success_vas or fail_vas:
+                for func in cfg.kb.functions.values():
+                    for block in func.blocks:
+                        try:
+                            vex = proj.factory.block(block.addr).vex
+                            consts = {c.value for c in vex.all_constants}
+                        except Exception:
+                            continue
+                        if consts & success_vas:
+                            find_addrs.add(block.addr)
+                        if consts & fail_vas:
+                            avoid_addrs.add(block.addr)
+
+        # ------------------------------------------------------------------ #
+        # Signal 3: stdout content filter (no address targets available)       #
+        # ------------------------------------------------------------------ #
+        def _stdout_success(state: object) -> bool:
+            try:
+                out = state.posix.dumps(1).lower()
+                return any(kw in out for kw in self._ANGR_SUCCESS_KWS)
+            except Exception:
+                return False
+
+        def _stdout_fail(state: object) -> bool:
+            try:
+                out = state.posix.dumps(1).lower()
+                return any(kw in out for kw in self._ANGR_FAIL_KWS)
+            except Exception:
+                return False
+
+        find_arg  = sorted(find_addrs)  if find_addrs  else _stdout_success
+        avoid_arg = sorted(avoid_addrs) if avoid_addrs else _stdout_fail
+
+        # ------------------------------------------------------------------ #
+        # Threaded exploration with timeout                                    #
+        # ------------------------------------------------------------------ #
+        def _explore(state_kwargs: dict):
+            """Run simgr.explore in a daemon thread; return found state or None."""
+            state  = proj.factory.entry_state(**state_kwargs)
+            simgr  = proj.factory.simgr(state)
+            result: list = []
+            done   = threading.Event()
+
+            def _run() -> None:
+                try:
+                    simgr.explore(find=find_arg, avoid=avoid_arg, num_find=1)
+                    if simgr.found:
+                        result.append(simgr.found[0])
+                finally:
+                    done.set()
+
+            threading.Thread(target=_run, daemon=True).start()
+            done.wait(timeout=TIMEOUT)
+            return result[0] if result else None
+
+        # ------------------------------------------------------------------ #
+        # Input vector 1 — stdin                                               #
+        # ------------------------------------------------------------------ #
+        found_state = None
+        input_source = "stdin"
+        sym_arg = None
+
+        try:
+            found_state = _explore({"stdin": _angr.SimFileStream})
+        except Exception:
+            pass
+
+        # ------------------------------------------------------------------ #
+        # Input vector 2 — argv[1]                                             #
+        # ------------------------------------------------------------------ #
+        if not found_state:
+            input_source = "argv[1]"
+            try:
+                import angr.claripy as _claripy  # noqa: F401
+                sym_arg = _angr.claripy.BVS("flag_arg", 8 * 64)
+                found_state = _explore({"args": [path, sym_arg]})
+            except Exception:
+                pass
+
+        # ------------------------------------------------------------------ #
+        # Nothing found — emit diagnostic                                      #
+        # ------------------------------------------------------------------ #
+        if not found_state:
+            target_desc = (
+                f"{len(find_addrs)} address target(s)" if find_addrs
+                else "stdout content filter"
+            )
+            return [self._finding(
+                path,
+                "angr: no satisfying path found",
+                (
+                    f"Explored for {TIMEOUT}s using {target_desc}.\n"
+                    "Possible causes: path explosion, obfuscated control flow, "
+                    "or the binary checks something other than stdin/argv[1].\n\n"
+                    "Manual angr skeleton:\n"
+                    f"  import angr\n"
+                    f"  proj = angr.Project('{path}', auto_load_libs=False)\n"
+                    f"  state = proj.factory.entry_state(stdin=angr.SimFileStream)\n"
+                    f"  simgr = proj.factory.simgr(state)\n"
+                    f"  simgr.explore(find=<success_addr>, avoid=<fail_addr>)\n"
+                    f"  print(simgr.found[0].posix.dumps(0))"
+                ),
+                severity="INFO",
+                confidence=0.25,
+            )]
+
+        # ------------------------------------------------------------------ #
+        # Concretize the input                                                 #
+        # ------------------------------------------------------------------ #
+        input_bytes = b""
+        if input_source == "stdin":
+            try:
+                raw = found_state.posix.stdin.load(
+                    0, found_state.posix.stdin.size,
+                )
+                input_bytes = found_state.solver.eval(raw, cast_to=bytes)
+            except Exception:
+                pass
+        elif sym_arg is not None:
+            try:
+                input_bytes = found_state.solver.eval(
+                    sym_arg, cast_to=bytes,
+                ).rstrip(b"\x00")
+            except Exception:
+                pass
+
+        stdout_out = ""
+        try:
+            stdout_out = found_state.posix.dumps(1).decode(
+                "utf-8", errors="replace",
+            )[:300]
+        except Exception:
+            pass
+
+        input_printable = input_bytes.rstrip(b"\x00")
+        input_str = input_printable.decode("utf-8", errors="replace")
+        input_hex = input_printable.hex()
+
+        is_flag = bool(
+            flag_re and (
+                flag_re.search(input_str)
+                or flag_re.search(stdout_out)
+            )
+        )
+
+        bin_name = Path(path).name
+        if input_source == "stdin":
+            reproduce = f"echo -n {input_str!r} | ./{bin_name}"
+            gdb_run   = f"run < <(echo -n {input_str!r})"
+        else:
+            reproduce = f"./{bin_name} {input_str!r}"
+            gdb_run   = f"run {input_str!r}"
+
+        targets_used = (
+            f"{len(find_addrs)} named target(s): "
+            + ", ".join(f"0x{a:x}" for a in sorted(find_addrs)[:5])
+            if find_addrs else "stdout content filter"
+        )
+
+        detail_lines = [
+            f"Strategy:   {targets_used}",
+            f"Input via:  {input_source}",
+            f"Input (str): {input_str!r}",
+            f"Input (hex): {input_hex}",
+        ]
+        if stdout_out.strip():
+            detail_lines += ["", f"Program stdout: {stdout_out.strip()!r}"]
+        detail_lines += [
+            "",
+            "Reproduce:",
+            f"  {reproduce}",
+            "",
+            "GDB:",
+            f"  gdb -q {path}",
+            f"  {gdb_run}",
+        ]
+
+        return [self._finding(
+            path,
+            "angr: satisfying input found",
+            "\n".join(detail_lines),
+            severity="HIGH",
+            confidence=0.85,
+            flag_match=is_flag,
+        )]
 
     # ------------------------------------------------------------------
     # PE RCDATA resource extraction

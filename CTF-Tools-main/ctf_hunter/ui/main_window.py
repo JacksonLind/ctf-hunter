@@ -68,6 +68,10 @@ class _AnalyzeWorker(QRunnable):
         ai_client: Optional[AIClient],
     ):
         super().__init__()
+        # Prevent QThreadPool from deleting this object after run() —
+        # the Python wrapper must stay alive until all queued signals
+        # have been delivered to the main thread.
+        self.setAutoDelete(False)
         self.path = path
         self.flag_pattern = flag_pattern
         self.depth = depth
@@ -113,6 +117,10 @@ class MainWindow(QMainWindow):
         self._findings_by_file: Dict[str, List[Finding]] = {}
         self._notes_by_file: Dict[str, str] = {}
         self._progress_by_file: Dict[str, QProgressBar] = {}
+        # Strong Python references to active workers — prevents the garbage
+        # collector from destroying a worker's _WorkerSignals object while
+        # its queued signals are still pending delivery on the main thread.
+        self._active_workers: list = []
         self._thread_pool = QThreadPool()
         self._thread_pool.setMaxThreadCount(4)
         self._watchfolder = WatchfolderManager(self)
@@ -549,9 +557,15 @@ class MainWindow(QMainWindow):
         worker.signals.finished.connect(self._on_analysis_done)
         worker.signals.error.connect(self._on_analysis_error)
         worker.signals.progress.connect(self._on_analysis_progress)
+        self._active_workers.append(worker)
         self._thread_pool.start(worker)
 
+    def _release_worker(self, path: str) -> None:
+        """Drop the strong Python reference to the completed worker for *path*."""
+        self._active_workers = [w for w in self._active_workers if w.path != path]
+
     def _on_analysis_done(self, path: str, findings: List[Finding]) -> None:
+        self._release_worker(path)
         self._findings_by_file[path] = findings
         self._session.findings = [
             f for path_f, flist in self._findings_by_file.items() for f in flist
@@ -587,9 +601,14 @@ class MainWindow(QMainWindow):
         self._attack_chains.update_session(self._session)
 
     def _on_analysis_error(self, path: str, msg: str) -> None:
+        self._release_worker(path)
         if pb := self._progress_by_file.get(path):
             pb.setValue(0)
-        QMessageBox.warning(self, "Analysis Error", f"Error analyzing {path}:\n{msg}")
+        # Use the status bar instead of a blocking modal dialog so that
+        # concurrent errors from multiple workers don't create stacked
+        # QMessageBox instances that re-enter the event loop.
+        name = Path(path).name
+        self.statusBar().showMessage(f"⚠ Error — {name}: {msg[:120]}", 10_000)
 
     def _on_analysis_progress(self, path: str, pct: int) -> None:
         if pb := self._progress_by_file.get(path):

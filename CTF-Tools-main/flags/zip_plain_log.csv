@@ -1,0 +1,29 @@
+ID,File,Analyzer,Title,Severity,Offset,Confidence,FlagMatch,Detail
+6dbe217c-8f08-4be3-893c-101588aa6e5d,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,CryptoAnalyzer,Known-plaintext XOR recovery with prefix b'flag{',HIGH,,0.90,True,"Key=362762636f: flag{6'bkoz�?�f�xo6'{co6/bcoPKAB_(�k�ͥ�M�C��MN�y��� ���aoflca{63bco>'.�j�[""�-'bcv6'bko6'bco6'bco�&bco6AS?}""dco6'ccn6bcow'bco6"
+8e976dce-5b82-4a4d-853c-1711aab12404,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,ForensicsTimelineAnalyzer,Timeline: 4 timestamp(s) extracted,INFO,,0.90,False,"Source               | Field                               | Raw Value              | DateTime (UTC)             | Anomaly
+--------------------------------------------------------------------------------------------------------------------------
+ZIP                  | entry:flag.txt                      | (2026, 3, 25, 20, 34,  | 2026-03-25T20:34:24+00:00  | 
+filesystem           | fs:mtime                            | 1774488865.7786891     | 2026-03-26T01:34:25.778689+00:00 | 
+filesystem      "
+5c05da9f-c731-4a4d-a28f-b20f4829966e,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,CryptoAnalyzer,Possible XOR decryption with key derived from prefix b'picoCTF{',INFO,,0.55,False,"Key=2022606b5754467b: picoCTF{("",�.�Ba�{kWT_{ ""hkWT AEN/ �in�ŝx�T���xy�4���$���y r+jU@Fo ""`cW�|�Y*�OF{ ;`kW\F{ ""`kWTF{ �akWTFLCE#,2+k'fkWTFz #`]WTF: ""`kW"
+5a6222e2-e6f0-4d7a-876b-2b4e85e9baf8,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,ClassicalCipherAnalyzer,"Possible affine/keyword substitution (a=23, b=5)",MEDIUM,,0.54,False,"Key: a=23, b=5 | Score: 0.543
+Plaintext: aytr.eueOH"
+d9b152c8-7622-4091-a979-7c1b9febe7ea,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,ClassicalCipherAnalyzer,"Possible affine/keyword substitution (a=1, b=19)",MEDIUM,,0.48,False,"Key: a=1, b=19 | Score: 0.482
+Plaintext: mshn.aeaR"
+feacf6b5-1f0a-46a8-a733-b1a6ab4cfaaa,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,ClassicalCipherAnalyzer,Possible Grey code + Caesar (rot=6),MEDIUM,,0.43,False,"Score: 0.430
+Decoded: rgya.jejOH"
+01d663d4-5540-46e8-a7d8-7c30eea12479,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,ClassicalCipherAnalyzer,Possible Base64-std rotation (rot=45),MEDIUM,,0.43,False,"Rotation: 45 | Score: 0.430
+Plaintext: y4tz.AEAid"
+f94d76c4-268a-432f-9fe9-7b80012336bc,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,ClassicalCipherAnalyzer,Possible Base64-url rotation (rot=45),MEDIUM,,0.43,False,"Rotation: 45 | Score: 0.430
+Plaintext: y4tz.AEAid"
+4b82b113-aa03-4a80-b581-020a14f5fa39,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,ClassicalCipherAnalyzer,Possible Base64-std rotation (rot=19),MEDIUM,,0.42,False,"Rotation: 19 | Score: 0.425
+Plaintext: MSHN.aea3"
+c616f1a8-6e0b-47be-bcd6-af14b84f3576,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,ClassicalCipherAnalyzer,Possible Base64-url rotation (rot=19),MEDIUM,,0.42,False,"Rotation: 19 | Score: 0.425
+Plaintext: MSHN.aea3"
+3034a0f6-dcbd-4282-8933-a86fe45e2066,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,ClassicalCipherAnalyzer,Possible Grey code + Caesar (rot=14),MEDIUM,,0.41,False,"Score: 0.414
+Decoded: eaic.gogB"
+5cb77162-6b7c-4017-b74f-d356a02232d7,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,ClassicalCipherAnalyzer,"Possible Playfair cipher (even-length, no repeated digrams)",INFO,,0.40,False,IC=0.0357 | Length=8 | No repeated digrams detected
+ff179cd5-bec4-487f-81b0-ef43d8bcbdf7,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,ClassicalCipherAnalyzer,Possible Grey code alphabet encoding,MEDIUM,,0.36,False,"Score: 0.361
+Decoded: gnae.dadM"
+14d670ef-e188-4404-b689-541289378550,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/zip_plain.zip,ClassicalCipherAnalyzer,Possible Grey code alphabet encoding,MEDIUM,,0.35,False,"Score: 0.355
+Decoded: gnae.dadKM"

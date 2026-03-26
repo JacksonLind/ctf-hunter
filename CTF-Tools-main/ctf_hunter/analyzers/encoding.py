@@ -28,6 +28,12 @@ _MORSE_MAP = {
     "--..": "Z", "-----": "0", ".----": "1", "..---": "2",
     "...--": "3", "....-": "4", ".....": "5", "-....": "6",
     "--...": "7", "---..": "8", "----.": "9",
+    # Extended: punctuation used in CTF flags
+    "..--.-": "_",   # ITU-R underscore
+    "-.--." : "{",   # Opening parenthesis / brace (CTF convention)
+    "-.--.-": "}",   # Closing parenthesis / brace (CTF convention)
+    ".-.-.-": ".",   # Full stop
+    "--..--": ",",   # Comma
 }
 
 # Matches a string of 8-bit binary groups separated by single whitespace characters,
@@ -99,9 +105,21 @@ def _decode_morse(s: str) -> Optional[str]:
             decoded_word += _MORSE_MAP.get(code, "?")
         result.append(decoded_word)
     decoded = " ".join(result)
-    if "?" in decoded and decoded.count("?") / len(decoded) > 0.3:
+    # Allow up to 15% unknown codes — real CTF flags may use extended symbols
+    if "?" in decoded and decoded.count("?") / max(len(decoded), 1) > 0.15:
         return None
     return decoded
+
+
+def _decode_unicode_escape(s: str) -> Optional[str]:
+    """Decode a string containing \\uXXXX unicode escape sequences."""
+    if not re.search(r'\\u[0-9a-fA-F]{4}', s):
+        return None
+    try:
+        decoded = s.encode("utf-8").decode("unicode_escape")
+        return decoded
+    except Exception:
+        return None
 
 
 def _decode_binary(s: str) -> Optional[str]:
@@ -514,6 +532,21 @@ class EncodingAnalyzer(Analyzer):
                         severity="HIGH" if fm else "MEDIUM",
                         flag_match=fm,
                         confidence=0.78 if fm else 0.52,
+                    ))
+                    continue
+
+            # Unicode escape sequences (\uXXXX)
+            if re.search(r'\\u[0-9a-fA-F]{4}', s_stripped):
+                decoded = _decode_unicode_escape(s_stripped)
+                if decoded and _is_printable(decoded):
+                    fm = self._check_flag(decoded, flag_pattern)
+                    findings.append(self._finding(
+                        path,
+                        "Unicode escape sequences decoded",
+                        f"Input: {s_stripped[:60]!r} → {decoded[:200]}",
+                        severity="HIGH" if fm else "MEDIUM",
+                        flag_match=fm,
+                        confidence=0.82 if fm else 0.55,
                     ))
                     continue
 

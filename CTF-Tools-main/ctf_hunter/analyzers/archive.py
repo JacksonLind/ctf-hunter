@@ -68,6 +68,8 @@ class ArchiveAnalyzer(Analyzer):
                 with zipfile.ZipFile(path, "r") as zf:
                     # ZIP comment
                     findings.extend(self._check_comment(path, zf, flag_pattern))
+                    # Unencrypted entries – scan content and re-dispatch
+                    findings.extend(self._check_plain_entries(path, zf, flag_pattern))
                     # Encrypted entries – pass path so parallel workers can open
                     # their own ZipFile handles without sharing the current one.
                     findings.extend(self._check_encrypted(
@@ -346,6 +348,7 @@ class ArchiveAnalyzer(Analyzer):
         try:
             with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
                 findings.extend(self._check_comment(path, zf, flag_pattern))
+                findings.extend(self._check_plain_entries(path, zf, flag_pattern))
                 # Pass the raw bytes as zip_source so parallel workers each
                 # wrap them in their own BytesIO – ZipFile is not thread-safe.
                 findings.extend(self._check_encrypted(path, zf, flag_pattern, depth, zip_source=data, session=session))
@@ -364,6 +367,47 @@ class ArchiveAnalyzer(Analyzer):
                 severity="INFO",
                 confidence=0.2,
             ))
+        return findings
+
+    def _check_plain_entries(
+        self,
+        path: str,
+        zf: zipfile.ZipFile,
+        flag_pattern: re.Pattern,
+    ) -> List[Finding]:
+        """Scan unencrypted ZIP entries for flags and emit content for re-dispatch."""
+        findings: List[Finding] = []
+        plain = [info for info in zf.infolist() if not (info.flag_bits & 0x1)]
+        for info in plain:
+            # Skip directories and oversized entries
+            if info.filename.endswith("/") or info.file_size == 0:
+                continue
+            if info.file_size > _MAX_NESTED_BYTES:
+                continue
+            try:
+                data = zf.read(info.filename)
+                text = data.decode("utf-8", errors="replace")
+                fm = self._check_flag(text, flag_pattern)
+                if fm:
+                    findings.append(self._finding(
+                        path,
+                        f"Flag in ZIP entry: {info.filename}",
+                        text[:300],
+                        severity="HIGH",
+                        flag_match=True,
+                        confidence=0.95,
+                    ))
+                else:
+                    # Surface raw bytes so ContentRedispatcher can analyse further
+                    findings.append(self._finding(
+                        path,
+                        f"ZIP entry extracted: {info.filename}",
+                        f"raw_hex={data.hex()}",
+                        severity="INFO",
+                        confidence=0.40,
+                    ))
+            except Exception:
+                pass
         return findings
 
     def _check_generic_archive(self, path: str, flag_pattern: re.Pattern) -> List[Finding]:

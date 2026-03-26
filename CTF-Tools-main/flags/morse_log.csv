@@ -1,0 +1,19 @@
+ID,File,Analyzer,Title,Severity,Offset,Confidence,FlagMatch,Detail
+e5cdb612-7e34-4765-8cba-3038641e99d5,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/morse.txt,ForensicsTimelineAnalyzer,Timeline: 3 timestamp(s) extracted,INFO,,0.90,False,"Source               | Field                               | Raw Value              | DateTime (UTC)             | Anomaly
+--------------------------------------------------------------------------------------------------------------------------
+filesystem           | fs:mtime                            | 1774488865.8143234     | 2026-03-26T01:34:25.814323+00:00 | 
+filesystem           | fs:ctime                            | 1774489084.1175244     | 2026-03-26T01:38:04.117524+00:00 | 
+filesystem"
+601b3327-2641-475e-ba32-0127346f6c42,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/morse.txt,EncodingAnalyzer,Fuzzy encoding detector: probable Morse,INFO,,0.57,False,"String: '..-. .-.. .- --. -.--. -.. .. - ..__ -.. .- .... ..__ -.. ..'
+Top candidates: Morse (0.95), Polybius 5x5 (0.41), Polybius 6x6 (0.41)"
+910d125a-843b-4757-a6ea-112cc194b9bc,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/morse.txt,CryptoAnalyzer,Possible XOR decryption with key derived from prefix b'CTF{',MEDIUM,,0.55,False,"Key=6d7a6b55: CTF{MTF{CZExMWF{MWEx@TKxCTK{CZFuCT4
+MWE{MTFuCTE{MTE
+2ZF{CZE{MWKxCWF{@p"
+ed937f27-da8e-4272-8a8a-aac15f2182a6,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/morse.txt,CryptoAnalyzer,Possible XOR decryption with key derived from prefix b'flag{',MEDIUM,,0.55,False,Key=48424c495b: flag{fobg{foldvfbagvelldufbbg{ebbgbaguhlaiuflbiufivfllguholdueobdQ
+996ac1af-7f09-4afd-a1f6-a205f5e978a8,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/morse.txt,CryptoAnalyzer,Possible XOR decryption with key derived from prefix b'HTB{',MEDIUM,,0.55,False,"Key=667a6f55: HTB{FTB{HZAxFWB{FWAxKTOxHTO{HZBuHT0
+FWA{FTBuHTA{FTA
+9ZB{HZA{FWOxHWB{Kp"
+c1c3dd97-ff2b-4f40-80ed-3a42d82770f1,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/morse.txt,CryptoAnalyzer,Possible XOR decryption with key derived from prefix b'picoCTF{',MEDIUM,,0.55,False,Key=5e474e41637a6b55: picoCTF{pg`lCWF{~j`lNTKxpinoMZFupiCWE{~icaMTE{~i`<ZF{pg`oCWKxpjcoNp
+39a15b6b-7ecd-48f0-92e6-285c1160dd6b,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/morse.txt,CryptoAnalyzer,Possible XOR decryption with key derived from prefix b'DUCTF{',MEDIUM,,0.55,False,"Key=6a7b6e7a6655: DUCTF{GU@ZHxJVCTFxDVCTFxDUNTHuG[@T9
+JV@TF{G[@TH{JU@%9uGU@ZH{JVNWHxGUCp"
+a8db9a76-bb25-49d2-a849-feaf0d5c9797,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/morse.txt,CryptoAnalyzer,Possible XOR decryption with key derived from prefix b'FLAG{',MEDIUM,,0.55,False,Key=68626c695b: FLAG{FOBG{FOLDvFBAGvELLDuFBBG{EBBG7BAGuHLAIuFLBIuF=3IvFLLGuHOLDuEOBDQ

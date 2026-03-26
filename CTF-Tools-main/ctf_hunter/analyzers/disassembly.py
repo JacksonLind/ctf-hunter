@@ -43,6 +43,204 @@ _LD_PRELOAD_HOOKS: set[str] = {
 # single instance rather than generating two separate findings.
 _CRYPTO_DEDUP_WINDOW = 256
 
+# ---------------------------------------------------------------------------
+# Validation fingerprinting constants (Step 9)
+# ---------------------------------------------------------------------------
+
+# Output strings that appear adjacent to validation logic.
+# Values are suspicion weights — higher = stronger signal.
+_WIN_LOSE_STRINGS: dict[str, int] = {
+    "correct":        3,
+    "incorrect":      3,
+    "wrong":          3,
+    "invalid":        2,
+    "success":        3,
+    "fail":           2,
+    "flag{":          4,
+    "congratulation": 3,
+    "well done":      3,
+    "nope":           2,
+    "try again":      2,
+    "good job":       2,
+    "you win":        3,
+    "access granted": 3,
+    "access denied":  3,
+    "nice try":       2,
+    "the flag is":    4,
+    "bad password":   3,
+    "wrong password": 3,
+}
+
+# Standard libc comparison functions most commonly used for flag validation.
+_CMP_FUNC_NAMES: frozenset[str] = frozenset({
+    "strcmp", "strncmp", "memcmp", "strncasecmp", "strcasecmp", "bcmp",
+})
+
+# ---------------------------------------------------------------------------
+# Anti-debugging detection constants (Step 10)
+# ---------------------------------------------------------------------------
+# Each entry: import_name → (display_name, description, severity, bypass_lines)
+_ANTIDEBUG_IMPORT_DB: dict[str, tuple[str, str, str, list[str]]] = {
+    # ── Linux ──────────────────────────────────────────────────────────────
+    "ptrace": (
+        "ptrace anti-debug (Linux)",
+        "ptrace(PTRACE_TRACEME, 0, 0, 0) returns -1 if the process is already "
+        "being traced. The binary likely exits or misbehaves when this call fails.",
+        "HIGH",
+        [
+            "GDB — intercept the syscall and force a clean return:",
+            "  catch syscall ptrace",
+            "  commands",
+            "    silent",
+            "    set $rax = 0",
+            "    continue",
+            "  end",
+        ],
+    ),
+    # ── Windows ────────────────────────────────────────────────────────────
+    "IsDebuggerPresent": (
+        "IsDebuggerPresent (Windows PEB check)",
+        "Reads the BeingDebugged byte from the Process Environment Block. "
+        "Returns 1 when any user-mode debugger is attached.",
+        "HIGH",
+        [
+            "x64dbg: ScyllaHide plugin patches this automatically.",
+            "Manual — force return value to 0:",
+            "  GDB/WinDbg: break IsDebuggerPresent; set $rax = 0; ret",
+            "  Or: NOP the test/jnz instruction after the call.",
+        ],
+    ),
+    "CheckRemoteDebuggerPresent": (
+        "CheckRemoteDebuggerPresent (Windows)",
+        "Wraps NtQueryInformationProcess(ProcessDebugPort) to check for a "
+        "remote or kernel-mode debugger.",
+        "HIGH",
+        [
+            "x64dbg: ScyllaHide handles this.",
+            "Manual: after the call, write 0 to the BOOL* output parameter.",
+        ],
+    ),
+    "NtQueryInformationProcess": (
+        "NtQueryInformationProcess debug check (Windows)",
+        "Querying ProcessDebugPort (class 7) or ProcessDebugObjectHandle "
+        "(class 30) returns non-zero when a debugger is attached.",
+        "HIGH",
+        [
+            "x64dbg: ScyllaHide patches ProcessDebugPort and ProcessDebugFlags.",
+            "Manual: hook the NT call; zero the output buffer for debug classes.",
+        ],
+    ),
+    "OutputDebugStringA": (
+        "OutputDebugString anti-debug (Windows, ANSI)",
+        "GetLastError() changes after OutputDebugStringA when a debugger is "
+        "present, giving a covert debugger-presence signal.",
+        "MEDIUM",
+        [
+            "Patch: NOP the GetLastError call, or invert the conditional branch "
+            "that follows it.",
+        ],
+    ),
+    "OutputDebugStringW": (
+        "OutputDebugString anti-debug (Windows, wide)",
+        "Wide-character variant of the OutputDebugString trick; same mechanism.",
+        "MEDIUM",
+        [
+            "Patch: NOP the GetLastError call, or invert the conditional branch "
+            "that follows it.",
+        ],
+    ),
+}
+
+# String literals that appear in binaries performing specific anti-debug checks.
+# Each entry: (search_pattern, display_name, description, severity, bypass_lines)
+_ANTIDEBUG_STRING_DB: list[tuple[str, str, str, str, list[str]]] = [
+    (
+        "/proc/self/status",
+        "/proc/self/status read (TracerPid check)",
+        "Reads /proc/self/status to inspect the TracerPid field. "
+        "A non-zero TracerPid indicates gdb, strace, or a similar tracer is attached.",
+        "HIGH",
+        [
+            "Option 1 — LD_PRELOAD shim: intercept open() and return a fake",
+            "  status file where TracerPid is 0.",
+            "Option 2 — Patch: find the comparison after the TracerPid parse",
+            "  and NOP or invert the conditional branch.",
+            "Option 3 — GDB: set a hardware watchpoint on the comparison result.",
+        ],
+    ),
+    (
+        "TracerPid",
+        "TracerPid string literal",
+        "The binary contains the literal string 'TracerPid', confirming it parses "
+        "/proc/self/status to detect a tracer.",
+        "HIGH",
+        ["Apply the same /proc/self/status bypass described above."],
+    ),
+    (
+        "/proc/self/stat",
+        "/proc/self/stat state-field check",
+        "Reads /proc/self/stat; the 3rd field becomes 't' (stopped/traced) "
+        "when the process is being stepped through a debugger.",
+        "HIGH",
+        [
+            "LD_PRELOAD intercept on open() returning a fake stat with state 'S'.",
+        ],
+    ),
+    (
+        "LINES",
+        "Environment variable anti-debug (strace artifact)",
+        "strace sets LINES and COLUMNS in the tracee's environment. "
+        "Checking for these variables is a lightweight tracer-detection heuristic.",
+        "MEDIUM",
+        [
+            "Unset the variables before running:",
+            "  env -u LINES -u COLUMNS ./binary",
+        ],
+    ),
+]
+
+# Raw opcode byte patterns for instruction-based anti-debug techniques.
+# Each entry: (opcode_bytes, display_name, description, severity, bypass_lines)
+_ANTIDEBUG_INSN_DB: list[tuple[bytes, str, str, str, list[str]]] = [
+    (
+        bytes([0x0F, 0x31]),
+        "RDTSC timing check",
+        "Two RDTSC reads with a delta comparison detect single-stepping: a debugger "
+        "causes an abnormally large time delta between the two reads.",
+        "HIGH",
+        [
+            "GDB — reduce timing interference:",
+            "  set scheduler-locking on",
+            "  set displaced-stepping on",
+            "Patch: NOP the conditional branch after the delta comparison.",
+            "Intel PIN: use a pintool to clamp RDTSC output to a fixed value.",
+        ],
+    ),
+    (
+        bytes([0x0F, 0xA2]),
+        "CPUID hypervisor/sandbox detection",
+        "CPUID(EAX=1) sets bit 31 of ECX when running inside a hypervisor or VM. "
+        "Some binaries use this to detect sandboxed environments.",
+        "MEDIUM",
+        [
+            "Patch: after the CPUID instruction, AND ECX with 0x7FFFFFFF to clear "
+            "the hypervisor bit before the branch.",
+        ],
+    ),
+    (
+        bytes([0xCC]),
+        "INT3 self-trap / breakpoint probe",
+        "A deliberate INT3 (0xCC) in the code stream triggers SIGTRAP. Under a "
+        "debugger this is silently swallowed; under a custom SIGTRAP handler the "
+        "binary knows no debugger caught it.",
+        "MEDIUM",
+        [
+            "GDB: handle SIGTRAP nostop pass  # let the handler see it",
+            "Patch: NOP the 0xCC byte (replace with 0x90).",
+        ],
+    ),
+]
+
 # Known crypto byte-pattern signatures searched in binary data.
 # Each entry: (display_name, byte_sequence, severity)
 _CRYPTO_SIGNATURES: list[tuple[str, bytes, str]] = [
@@ -252,6 +450,9 @@ def _capstone_fallback(
                 offset=code_offset,
                 confidence=0.65,
             ))
+
+    # Anti-debug detection (raw-bytes path — r2 not available here)
+    _step10_antidebug_detection(None, analyzer, path, data, [], findings)
 
     return findings
 
@@ -597,6 +798,656 @@ def _step7_so_specifics(
 
 
 # ---------------------------------------------------------------------------
+# Step 9 – Validation function fingerprinting
+# ---------------------------------------------------------------------------
+
+def _step9_validation_fingerprint(
+    r2,
+    analyzer: "DisassemblyAnalyzer",
+    path: str,
+    depth: str,
+    funcs: list,
+    imports_raw: list,
+    findings: List[Finding],
+) -> None:
+    """Step 9 – Identify the flag validation routine via three combined signals.
+
+    Signal 1 — Comparison import callers:
+        Finds functions that call strcmp / strncmp / memcmp.  These are the
+        most common flag-checking patterns in CTF rev challenges.  Each caller
+        receives +3 suspicion points.
+
+    Signal 2 — Win/lose string proximity:
+        Finds functions that reference strings like "Correct!", "Wrong",
+        "flag{…", etc.  Weight ranges from 2 (weak) to 4 (very strong).
+
+    Signal 3 — CMP-immediate loops:
+        Scans per-function disassembly (pdfj) for ``cmp <reg>, <imm>``
+        instructions where the immediate falls in printable ASCII range
+        (0x20–0x7e).  Character-by-character validation typically produces a
+        dense cluster of such comparisons against the expected flag bytes.
+        Bonus: +0.4 per unique ASCII immediate, capped at +3.
+
+    Results are ranked by total suspicion score.  The top candidate receives
+    a HIGH-severity finding containing:
+      - All evidence bullets
+      - Extracted comparison-target characters (if Signal 3 fires)
+      - Ready-to-use GDB breakpoint commands
+      - A minimal pwntools interaction template
+    """
+    # Build function-address → name lookup
+    func_name_map: dict[int, str] = {
+        f.get("offset", 0): f.get("name", f"sub_0x{f.get('offset', 0):x}")
+        for f in funcs
+        if f.get("offset")
+    }
+
+    # addr → {score, name, evidence, cmp_targets, call_sites}
+    _scores: dict[int, dict] = {}
+
+    def _ensure(addr: int, name: str) -> dict:
+        if addr not in _scores:
+            _scores[addr] = {
+                "name":       name,
+                "score":      0.0,
+                "evidence":   [],
+                "cmp_targets":[],
+                "call_sites": [],
+            }
+        return _scores[addr]
+
+    def _fn_at(call_site: int) -> tuple[int, str]:
+        """Return (fn_start_addr, fn_name) for the function containing call_site."""
+        try:
+            fi = r2.cmdj(f"afij @ 0x{call_site:x}")
+            if isinstance(fi, list) and fi:
+                fi = fi[0]
+            if isinstance(fi, dict):
+                fn_addr = fi.get("offset", call_site)
+                fn_name = fi.get("name",
+                                 func_name_map.get(fn_addr, f"sub_0x{fn_addr:x}"))
+                return fn_addr, fn_name
+        except Exception:
+            pass
+        return call_site, func_name_map.get(call_site, f"sub_0x{call_site:x}")
+
+    max_callers = 8 if depth == "fast" else 20
+
+    # ------------------------------------------------------------------ #
+    # Signal 1: Comparison import callers                                  #
+    # ------------------------------------------------------------------ #
+    for imp in imports_raw:
+        raw_name: str = imp.get("name", "")
+        base_name = raw_name.split("@")[0].lstrip("_").lower()
+        if base_name not in _CMP_FUNC_NAMES:
+            continue
+
+        plt: int = imp.get("plt", imp.get("vaddr", 0)) or 0
+        if not plt:
+            continue
+
+        try:
+            xrefs = r2.cmdj(f"axtj @ 0x{plt:x}") or []
+        except Exception:
+            continue
+
+        for xref in xrefs[:max_callers]:
+            cs: int = xref.get("from", 0)
+            if not cs:
+                continue
+            fn_addr, fn_name = _fn_at(cs)
+            entry = _ensure(fn_addr, fn_name)
+            entry["score"] += 3.0
+            entry["evidence"].append(f"calls {raw_name} at 0x{cs:x}")
+            entry["call_sites"].append(cs)
+
+    # ------------------------------------------------------------------ #
+    # Signal 2: Win/lose string proximity                                  #
+    # ------------------------------------------------------------------ #
+    try:
+        strings_raw: list = r2.cmdj("izj") or []
+    except Exception:
+        strings_raw = []
+
+    for sobj in strings_raw:
+        val: str = sobj.get("string", "")
+        vaddr: int = sobj.get("vaddr", 0) or 0
+        if not val or not vaddr:
+            continue
+
+        val_lower = val.lower()
+        weight = 0
+        matched = ""
+        for pattern, w in _WIN_LOSE_STRINGS.items():
+            if pattern in val_lower:
+                if w > weight:
+                    weight = w
+                    matched = pattern
+        if not weight:
+            continue
+
+        try:
+            xrefs = r2.cmdj(f"axtj @ 0x{vaddr:x}") or []
+        except Exception:
+            xrefs = []
+
+        for xref in xrefs[:max_callers]:
+            cs = xref.get("from", 0)
+            if not cs:
+                continue
+            fn_addr, fn_name = _fn_at(cs)
+            entry = _ensure(fn_addr, fn_name)
+            entry["score"] += weight
+            entry["evidence"].append(
+                f'references "{val[:50]}" (pattern: "{matched}")'
+            )
+
+    # ------------------------------------------------------------------ #
+    # Signal 3: CMP-immediate loops                                        #
+    # ------------------------------------------------------------------ #
+    # Always scan current candidates; in deep mode also scan the most
+    # complex functions (many basic blocks) even if not yet flagged.
+    cands: set[int] = set(_scores.keys())
+    if depth == "deep":
+        for f in sorted(funcs, key=lambda x: x.get("nbbs", 0), reverse=True)[:8]:
+            cands.add(f.get("offset", 0))
+    cands.discard(0)
+
+    for fn_addr in cands:
+        fn_name = func_name_map.get(fn_addr, f"sub_0x{fn_addr:x}")
+        try:
+            pdf_raw = r2.cmdj(f"pdfj @ 0x{fn_addr:x}")
+        except Exception:
+            continue
+        if not isinstance(pdf_raw, dict):
+            continue
+
+        imm_chars: list[int] = []
+        for op in pdf_raw.get("ops", []):
+            dis: str = op.get("disasm", "") or ""
+            m = re.search(r'\bcmp\b[^,]+,\s*(0x[0-9a-fA-F]{1,4}|\b\d{2,3}\b)', dis)
+            if m:
+                try:
+                    imm = int(m.group(1), 0)
+                    if 0x20 <= imm <= 0x7e:
+                        imm_chars.append(imm)
+                except ValueError:
+                    pass
+
+        if len(imm_chars) < 2:
+            continue
+
+        unique = sorted(set(imm_chars))
+        chars_str = "".join(chr(v) for v in unique)
+        entry = _ensure(fn_addr, fn_name)
+        entry["score"] += min(len(unique) * 0.4, 3.0)
+        entry["evidence"].append(
+            f"{len(unique)} ASCII immediate(s) in cmp instructions: "
+            f"{', '.join(hex(v) for v in unique[:16])} → \"{chars_str[:16]}\""
+        )
+        entry["cmp_targets"].extend(unique)
+
+    # ------------------------------------------------------------------ #
+    # Emit findings                                                         #
+    # ------------------------------------------------------------------ #
+    if not _scores:
+        return
+
+    ranked = sorted(
+        _scores.items(), key=lambda kv: kv[1]["score"], reverse=True
+    )
+
+    # Summary: top-5 ranked candidates
+    summary = [
+        f"Validation candidates ({len(ranked)} function(s) flagged):",
+        "",
+    ]
+    for i, (addr, info) in enumerate(ranked[:5]):
+        summary.append(f"  #{i+1}  {info['name']}  @ 0x{addr:08x}  score={info['score']:.1f}")
+        for ev in info["evidence"][:2]:
+            summary.append(f"       ↳ {ev}")
+
+    findings.append(analyzer._finding(
+        path,
+        f"Validation fingerprint — {len(ranked)} candidate(s)",
+        "\n".join(summary),
+        severity="HIGH",
+        confidence=min(0.55 + ranked[0][1]["score"] * 0.04, 0.92),
+    ))
+
+    # Detail: top candidate only
+    top_addr, top = ranked[0]
+    detail: list[str] = [
+        f"Function:  {top['name']}  @ 0x{top_addr:08x}",
+        f"Score:     {top['score']:.1f}  ({len(top['evidence'])} signal(s))",
+        "",
+        "Evidence:",
+    ]
+    for ev in top["evidence"]:
+        detail.append(f"  • {ev}")
+
+    if top["cmp_targets"]:
+        unique_tgts = sorted(set(top["cmp_targets"]))
+        chars_str = "".join(chr(v) for v in unique_tgts)
+        detail += [
+            "",
+            "Comparison targets (printable ASCII from cmp instructions):",
+            f"  Hex:   {' '.join(hex(v) for v in unique_tgts[:24])}",
+            f"  Chars: \"{chars_str[:24]}\"",
+            "  These may be the expected flag bytes compared in sequence.",
+        ]
+
+    if top["call_sites"]:
+        detail += ["", "GDB breakpoints:"]
+        for cs in top["call_sites"][:5]:
+            detail.append(f"  break *0x{cs:x}")
+        detail += [
+            "",
+            "After hitting breakpoint (x86-64 SysV ABI):",
+            "  p (char *)$rdi     # first string argument",
+            "  p (char *)$rsi     # second argument — often the target string",
+            "  x/32bx $rdi        # raw bytes of arg1",
+        ]
+
+    detail += [
+        "",
+        "pwntools template:",
+        "  from pwn import *",
+        f"  p = process(['./{Path(path).name}'])",
+        "  p.sendline(b'AAAA')  # replace with your test input",
+        "  print(p.recvall(timeout=2))",
+    ]
+
+    findings.append(analyzer._finding(
+        path,
+        f"Top validation candidate: {top['name']}",
+        "\n".join(detail),
+        severity="HIGH",
+        confidence=min(0.65 + top["score"] * 0.03, 0.95),
+    ))
+
+
+# ---------------------------------------------------------------------------
+# Step 10 – Anti-debugging detection
+# ---------------------------------------------------------------------------
+
+def _step10_antidebug_detection(
+    r2,
+    analyzer: "DisassemblyAnalyzer",
+    path: str,
+    data: bytes,
+    imports_raw: list,
+    findings: List[Finding],
+) -> None:
+    """Step 10 – Detect anti-debugging techniques via three signals.
+
+    Signal 1 — Import scan:
+        Checks the import table for well-known anti-debug functions (ptrace,
+        IsDebuggerPresent, NtQueryInformationProcess, etc.).  Each hit also
+        resolves xrefs so the call-site address appears in the finding.
+
+    Signal 2 — String scan:
+        Searches the binary's string table (izj) and raw bytes for patterns
+        that indicate specific anti-debug checks: /proc/self/status,
+        TracerPid, /proc/self/stat, LINES (strace artifact), etc.
+
+    Signal 3 — Opcode scan:
+        Searches raw binary bytes for characteristic opcodes that are used
+        only in anti-debug contexts: RDTSC (0F 31), CPUID (0F A2),
+        INT3 self-trap (CC).
+
+    Each detected technique emits a dedicated finding that includes:
+      - A plain-English description of what the technique does
+      - Ready-to-use bypass instructions (GDB commands / patch hints)
+      - The location (import PLT address, string vaddr, or file offset)
+    """
+
+    def _emit(name: str, desc: str, severity: str,
+               bypass: list[str], location: str) -> None:
+        detail_lines = [
+            f"Technique: {name}",
+            f"Location:  {location}",
+            "",
+            "What it does:",
+            f"  {desc}",
+            "",
+            "How to bypass:",
+        ]
+        for line in bypass:
+            detail_lines.append(f"  {line}")
+        findings.append(analyzer._finding(
+            path,
+            f"Anti-debug: {name}",
+            "\n".join(detail_lines),
+            severity=severity,
+            confidence=0.85,
+        ))
+
+    seen: set[str] = set()   # deduplicate by display name
+
+    # ------------------------------------------------------------------ #
+    # Signal 1: Import scan                                                #
+    # ------------------------------------------------------------------ #
+    for imp in imports_raw:
+        raw_name: str = imp.get("name", "").split("@")[0].lstrip("_")
+        entry = _ANTIDEBUG_IMPORT_DB.get(raw_name)
+        if entry is None:
+            continue
+        name, desc, severity, bypass = entry
+        if name in seen:
+            continue
+        seen.add(name)
+
+        plt: int = imp.get("plt", imp.get("vaddr", 0)) or 0
+        call_sites: list[str] = []
+        if plt and r2 is not None:
+            try:
+                xrefs = r2.cmdj(f"axtj @ 0x{plt:x}") or []
+                call_sites = [f"0x{x.get('from', 0):x}" for x in xrefs[:6] if x.get("from")]
+            except Exception:
+                pass
+
+        loc_parts = [f"import PLT 0x{plt:x}"] if plt else ["(PLT unknown)"]
+        if call_sites:
+            loc_parts.append("called from: " + ", ".join(call_sites))
+        _emit(name, desc, severity, bypass, "  ".join(loc_parts))
+
+    # ------------------------------------------------------------------ #
+    # Signal 2: String scan                                                #
+    # ------------------------------------------------------------------ #
+    str_vals: set[str] = set()
+    if r2 is not None:
+        try:
+            for sobj in (r2.cmdj("izj") or []):
+                val = sobj.get("string", "")
+                if val:
+                    str_vals.add(val)
+        except Exception:
+            pass
+
+    for pat, name, desc, severity, bypass in _ANTIDEBUG_STRING_DB:
+        if name in seen:
+            continue
+        # Check izj strings first
+        matched_str = next((s for s in str_vals if pat in s), None)
+        if matched_str:
+            seen.add(name)
+            _emit(name, desc, severity, bypass,
+                  f'string table: "{matched_str[:60]}"')
+            continue
+        # Fall back to raw binary scan
+        pat_bytes = pat.encode("utf-8")
+        off = data.find(pat_bytes)
+        if off != -1:
+            seen.add(name)
+            _emit(name, desc, severity, bypass,
+                  f"raw binary offset 0x{off:x}")
+
+    # ------------------------------------------------------------------ #
+    # Signal 3: Opcode scan (raw bytes)                                    #
+    # ------------------------------------------------------------------ #
+    for opcode, name, desc, severity, bypass in _ANTIDEBUG_INSN_DB:
+        if name in seen:
+            continue
+        off = data.find(opcode)
+        if off == -1:
+            continue
+        # Quick sanity-check: skip hits in the first 0x200 bytes (DOS/ELF headers)
+        if off < 0x200:
+            off = data.find(opcode, 0x200)
+        if off == -1:
+            continue
+        seen.add(name)
+        count = data.count(opcode)
+        _emit(name, desc, severity, bypass,
+              f"opcode {opcode.hex().upper()} at file offset 0x{off:x} "
+              f"({count} occurrence(s))")
+
+
+# ---------------------------------------------------------------------------
+# Step 11 – XOR decryption loop detection
+# ---------------------------------------------------------------------------
+
+# XOR keys to skip — these are too common as coincidental bit-flips
+# and produce too many false positives on normal code.
+_XOR_KEY_BLACKLIST: frozenset[int] = frozenset({0x00, 0x20, 0xff})
+
+# Minimum decoded-string length to surface as a finding
+_XOR_MIN_PRINTABLE = 6
+
+# Window (in ops) around a detected xor to look for a loop-closing branch
+_XOR_LOOP_WINDOW = 20
+
+
+def _step11_xor_loop_decrypt(
+    r2,
+    analyzer: "DisassemblyAnalyzer",
+    path: str,
+    depth: str,
+    funcs: list,
+    findings: List[Finding],
+) -> None:
+    """Step 11 – Detect XOR string-decryption loops and decrypt in-place.
+
+    Algorithm
+    ---------
+    For each function (limited by depth), fetch the per-op disassembly via
+    ``pdfj``.  Slide a window over the ops looking for:
+
+    1. An ``xor`` instruction where one operand is a non-trivial immediate
+       (0x01–0xfe, excluding 0x20 and 0xff which are too common).
+    2. Within ±WINDOW ops, a backward branch (``jnz`` / ``jne`` / ``loop``
+       whose target address is ≤ the xor instruction's address).
+
+    When both conditions are met the function is classified as containing an
+    XOR decryption loop.
+
+    Key extraction
+    ~~~~~~~~~~~~~~
+    The key is the immediate value from the ``xor`` instruction.
+    Multi-byte keys: if several different xor immediates appear in the same
+    loop window they are collected in order to form a repeating key.
+
+    Buffer extraction
+    ~~~~~~~~~~~~~~~~~
+    We look backward from the xor for a ``lea`` or ``mov … [rip+…]``
+    instruction to find the buffer's virtual address, then read the raw
+    bytes with ``r2.cmd("p8 N @ addr")``.  If no length can be inferred
+    from a preceding ``mov reg, imm`` we default to 256 bytes and trim to
+    the first null byte.
+
+    Output
+    ~~~~~~
+    Each detected loop emits a HIGH-severity finding with:
+    - The XOR key (hex)
+    - The buffer address (if found)
+    - The decrypted string (if printable)
+    - A GDB command to inspect the buffer live
+    """
+    func_limit = 10 if depth == "fast" else 30
+
+    seen_keys: set[tuple] = set()   # (fn_addr, key_tuple) — avoid duplicate findings
+
+    for func in funcs[:func_limit]:
+        fn_addr: int = func.get("offset", 0) or 0
+        fn_name: str = func.get("name", f"sub_0x{fn_addr:x}")
+        if not fn_addr:
+            continue
+
+        try:
+            pdf_raw = r2.cmdj(f"pdfj @ 0x{fn_addr:x}")
+        except Exception:
+            continue
+        if not isinstance(pdf_raw, dict):
+            continue
+
+        ops: list = pdf_raw.get("ops", [])
+        if not ops:
+            continue
+
+        for i, op in enumerate(ops):
+            dis: str = op.get("disasm", "") or ""
+
+            # ---------------------------------------------------------------- #
+            # Detect: xor with an immediate operand                             #
+            # Patterns covered:                                                 #
+            #   xor byte [rdi], 0x42     (memory target, direct key)           #
+            #   xor eax, 0x42            (register XOR before store)           #
+            # ---------------------------------------------------------------- #
+            m_key = re.search(
+                r'\bxor\b[^,]+,\s*(0x[0-9a-fA-F]{1,4}|\b(?!0\b)\d{1,3}\b)',
+                dis,
+            )
+            if not m_key:
+                continue
+
+            try:
+                key_byte = int(m_key.group(1), 0)
+            except ValueError:
+                continue
+
+            if key_byte in _XOR_KEY_BLACKLIST or not (0x01 <= key_byte <= 0xfe):
+                continue
+
+            # ---------------------------------------------------------------- #
+            # Confirm: backward branch within the window                        #
+            # ---------------------------------------------------------------- #
+            window_start = max(0, i - _XOR_LOOP_WINDOW)
+            window_end   = min(len(ops), i + _XOR_LOOP_WINDOW)
+            window_ops   = ops[window_start:window_end]
+
+            xor_addr: int = op.get("offset", 0) or 0
+            has_loop_branch = False
+            for wop in window_ops:
+                wdis: str = wop.get("disasm", "") or ""
+                if not re.search(r'\b(jnz|jne|loop|jb|jl)\b', wdis):
+                    continue
+                jump_target = wop.get("jump", 0) or 0
+                if jump_target and jump_target <= (xor_addr or (wop.get("offset", 0))):
+                    has_loop_branch = True
+                    break
+
+            if not has_loop_branch:
+                continue
+
+            # ---------------------------------------------------------------- #
+            # Collect multi-byte key: gather all distinct xor immediates        #
+            # in the same loop window                                            #
+            # ---------------------------------------------------------------- #
+            key_bytes: list[int] = [key_byte]
+            for wop in window_ops:
+                wdis = wop.get("disasm", "") or ""
+                mx = re.search(
+                    r'\bxor\b[^,]+,\s*(0x[0-9a-fA-F]{1,4}|\b(?!0\b)\d{1,3}\b)',
+                    wdis,
+                )
+                if mx:
+                    try:
+                        kb = int(mx.group(1), 0)
+                        if kb not in _XOR_KEY_BLACKLIST and kb != key_byte:
+                            key_bytes.append(kb)
+                    except ValueError:
+                        pass
+            # Deduplicate while preserving order
+            seen_kb: set[int] = set()
+            key_bytes = [k for k in key_bytes if not (k in seen_kb or seen_kb.add(k))]
+
+            key_tuple = tuple(key_bytes)
+            dedup_key = (fn_addr, key_tuple)
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+
+            # ---------------------------------------------------------------- #
+            # Find buffer VA: scan backward for lea or mov with an address      #
+            # ---------------------------------------------------------------- #
+            buf_va: int = 0
+            buf_len: int = 256  # default; refined below
+            for prev_op in reversed(ops[:i]):
+                prev_dis: str = prev_op.get("disasm", "") or ""
+                # lea rdi, [0x402000] or lea rdi, [rip+0x1234]
+                m_lea = re.search(r'\blea\b\s+\w+,\s*\[([^\]]+)\]', prev_dis)
+                if m_lea:
+                    inner = m_lea.group(1).strip()
+                    # Try to parse a pure hex/decimal address
+                    m_addr = re.search(r'0x([0-9a-fA-F]+)', inner)
+                    if m_addr:
+                        buf_va = int(m_addr.group(1), 16)
+                        break
+                # mov reg, imm  (possible length)
+                m_len = re.search(r'\bmov\b\s+\w+,\s*(0x[0-9a-fA-F]+|\d+)', prev_dis)
+                if m_len and not buf_va:
+                    try:
+                        candidate = int(m_len.group(1), 0)
+                        if 8 <= candidate <= 4096:
+                            buf_len = candidate
+                    except ValueError:
+                        pass
+
+            # ---------------------------------------------------------------- #
+            # Read and decrypt the buffer                                        #
+            # ---------------------------------------------------------------- #
+            decrypted = ""
+            if buf_va:
+                try:
+                    hex_str = (r2.cmd(f"p8 {buf_len} @ 0x{buf_va:x}") or "").strip()
+                    if hex_str and len(hex_str) == buf_len * 2:
+                        raw = bytes.fromhex(hex_str)
+                        key_len = len(key_bytes)
+                        dec = bytes(b ^ key_bytes[j % key_len] for j, b in enumerate(raw))
+                        # Trim to first null byte
+                        null_pos = dec.find(b"\x00")
+                        if null_pos != -1:
+                            dec = dec[:null_pos]
+                        if (
+                            len(dec) >= _XOR_MIN_PRINTABLE
+                            and all(0x20 <= b <= 0x7e or b == 0x09 for b in dec)
+                        ):
+                            decrypted = dec.decode("ascii", errors="replace")
+                except Exception:
+                    pass
+
+            # ---------------------------------------------------------------- #
+            # Emit finding                                                       #
+            # ---------------------------------------------------------------- #
+            key_hex = (
+                hex(key_bytes[0]) if len(key_bytes) == 1
+                else "[" + ", ".join(hex(k) for k in key_bytes) + "]"
+            )
+            detail_lines = [
+                f"Function:  {fn_name}  @ 0x{fn_addr:08x}",
+                f"XOR key:   {key_hex}",
+            ]
+            if buf_va:
+                detail_lines.append(f"Buffer VA: 0x{buf_va:08x}  (length ~{buf_len} bytes)")
+            if decrypted:
+                detail_lines += [
+                    "",
+                    f"Decrypted string: \"{decrypted[:120]}\"",
+                ]
+            detail_lines += [
+                "",
+                "Verify at runtime:",
+                f"  GDB: break *0x{fn_addr:x}",
+                f"       x/s $rdi   # inspect the buffer pointer",
+            ]
+            if buf_va:
+                detail_lines.append(
+                    f"  GDB: x/{buf_len}bx 0x{buf_va:x}   # raw encrypted bytes"
+                )
+
+            confidence = 0.80 if decrypted else 0.65
+            findings.append(analyzer._finding(
+                path,
+                f"XOR decryption loop: {fn_name} (key={key_hex})",
+                "\n".join(detail_lines),
+                severity="HIGH",
+                confidence=confidence,
+                flag_match=bool(decrypted and re.search(r'flag\{', decrypted, re.IGNORECASE)),
+            ))
+
+
+# ---------------------------------------------------------------------------
 # r2pipe primary engine
 # ---------------------------------------------------------------------------
 
@@ -799,6 +1650,27 @@ def _r2_analyze(
         # ------------------------------------------------------------------ #
         if is_so:
             _step7_so_specifics(r2, analyzer, path, data, findings)
+
+        # ------------------------------------------------------------------ #
+        # Step 9 – Validation function fingerprinting                          #
+        # ------------------------------------------------------------------ #
+        _step9_validation_fingerprint(
+            r2, analyzer, path, depth, funcs, imports_raw, findings,
+        )
+
+        # ------------------------------------------------------------------ #
+        # Step 10 – Anti-debugging detection                                   #
+        # ------------------------------------------------------------------ #
+        _step10_antidebug_detection(
+            r2, analyzer, path, data, imports_raw, findings,
+        )
+
+        # ------------------------------------------------------------------ #
+        # Step 11 – XOR decryption loop detection                              #
+        # ------------------------------------------------------------------ #
+        _step11_xor_loop_decrypt(
+            r2, analyzer, path, depth, funcs, findings,
+        )
 
         # ------------------------------------------------------------------ #
         # Entry-point disassembly for AI context                               #

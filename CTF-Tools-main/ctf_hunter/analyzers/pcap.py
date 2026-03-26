@@ -110,6 +110,12 @@ class PcapAnalyzer(Analyzer):
         # DNS covert channel detection (always run)
         findings.extend(self._detect_dns_covert_channel(path, packets, flag_pattern))
 
+        # ICMP covert channel detection (always run)
+        findings.extend(self._detect_icmp_covert_channel(path, packets, flag_pattern))
+
+        # USB HID keyboard decoding (always run)
+        findings.extend(self._decode_usb_hid(path, packets, flag_pattern))
+
         # Scapy-based timing analysis for legacy .pcap files (non-pcapng).
         # The raw binary pass above covers pcapng; this covers the rest.
         findings.extend(self._timing_channel_scapy(path, packets, flag_pattern))
@@ -285,6 +291,312 @@ class PcapAnalyzer(Analyzer):
                         severity="HIGH",
                         confidence=0.80,
                     ))
+        return findings
+
+    # ------------------------------------------------------------------
+    # ICMP covert channel detection
+    # ------------------------------------------------------------------
+
+    # Minimum fraction of payload bytes that must be printable for raw decode
+    _ICMP_PRINTABLE_THRESHOLD = 0.80
+    # Minimum payload bytes to bother analyzing
+    _ICMP_MIN_PAYLOAD = 4
+
+    def _detect_icmp_covert_channel(
+        self,
+        path: str,
+        packets,
+        flag_pattern: re.Pattern,
+    ) -> List[Finding]:
+        """Detect data hidden inside ICMP echo request/reply payloads.
+
+        CTF challenges commonly embed flags or base64-encoded blobs in the
+        data section of ICMP echo packets (type 8 / type 0).  Packets are
+        grouped by (src_ip, dst_ip) pair and their payloads are concatenated
+        in arrival order.  The concatenated blob is then tried as:
+
+        - Raw ASCII (printable fraction ≥ 80 %)
+        - Base64
+        - Base32
+        - Hex
+
+        Additionally the payload bytes of *each individual packet* are scanned
+        for a direct flag pattern match (handles single-packet flags).
+
+        Severity / confidence:
+        - HIGH + flag_match=True  — flag pattern found in decoded output
+        - HIGH (0.82)             — printable decoded payload found
+        - MEDIUM (0.65)           — ≥ 4 ICMP packets seen (suspected channel)
+        """
+        findings: List[Finding] = []
+        try:
+            from scapy.all import ICMP, IP, Raw
+        except Exception:
+            return findings
+
+        # Group payloads by flow (src, dst); also track packet count per flow
+        flow_payloads: dict[tuple, bytes] = defaultdict(bytes)
+        flow_counts:   dict[tuple, int]   = defaultdict(int)
+
+        for pkt in packets:
+            try:
+                if not pkt.haslayer(ICMP):
+                    continue
+                icmp_type = pkt[ICMP].type
+                if icmp_type not in (0, 8):   # echo-reply, echo-request
+                    continue
+                src = pkt[IP].src if pkt.haslayer(IP) else "?"
+                dst = pkt[IP].dst if pkt.haslayer(IP) else "?"
+                flow_key = (src, dst)
+                flow_counts[flow_key] += 1
+
+                # Payload: prefer Raw layer; otherwise the ICMP payload field
+                if pkt.haslayer(Raw):
+                    payload = bytes(pkt[Raw].load)
+                else:
+                    # Skip the standard 4-byte ICMP header (type+code+checksum)
+                    # and optional id+seq (4 bytes) — the remaining bytes are data
+                    icmp_raw = bytes(pkt[ICMP].payload)
+                    payload  = icmp_raw[4:] if len(icmp_raw) > 4 else icmp_raw
+
+                if len(payload) >= self._ICMP_MIN_PAYLOAD:
+                    # Direct flag match in individual packet payload
+                    pkt_text = payload.decode("latin-1", errors="replace")
+                    if self._check_flag(pkt_text, flag_pattern):
+                        findings.append(self._finding(
+                            path,
+                            f"Flag in ICMP payload: {src} → {dst}",
+                            pkt_text[:300],
+                            severity="HIGH",
+                            flag_match=True,
+                            confidence=0.95,
+                        ))
+                    flow_payloads[flow_key] += payload
+            except Exception:
+                continue
+
+        # Per-flow analysis of concatenated payloads
+        emitted_flows: set[tuple] = set()
+        for flow_key, blob in flow_payloads.items():
+            if len(blob) < self._ICMP_MIN_PAYLOAD:
+                continue
+
+            src, dst = flow_key
+            blob_str = blob.decode("latin-1", errors="replace")
+
+            decoded:       Optional[str] = None
+            decode_method: str           = ""
+
+            # Try structured decodes first, then raw
+            for method, fn in (
+                ("Base64", self._try_b64decode),
+                ("Base32", self._try_b32decode),
+                ("Hex",    self._try_hexdecode),
+            ):
+                result = fn(blob_str.strip())
+                if result is not None and self._is_printable_ascii(result):
+                    decoded       = result
+                    decode_method = method
+                    break
+
+            if decoded is None and self._is_printable_ascii(blob_str):
+                decoded       = blob_str
+                decode_method = "Raw ASCII"
+
+            if decoded is not None:
+                flag_found = self._check_flag(decoded, flag_pattern)
+                detail = (
+                    f"Flow: {src} → {dst}\n"
+                    f"ICMP packets: {flow_counts[flow_key]}\n"
+                    f"Decode method: {decode_method}\n"
+                    f"Payload ({len(blob)} bytes): {decoded[:500]}"
+                )
+                findings.append(self._finding(
+                    path,
+                    f"ICMP covert channel ({decode_method}): {src} → {dst}",
+                    detail,
+                    severity="HIGH",
+                    flag_match=flag_found,
+                    confidence=0.95 if flag_found else 0.82,
+                ))
+                emitted_flows.add(flow_key)
+
+        # MEDIUM suspicion for flows with ≥ 4 packets that we couldn't decode
+        for flow_key, count in flow_counts.items():
+            if flow_key in emitted_flows:
+                continue
+            if count >= 4:
+                src, dst = flow_key
+                findings.append(self._finding(
+                    path,
+                    f"Suspected ICMP covert channel: {src} → {dst} ({count} packets)",
+                    f"Could not decode payload — try manual inspection.",
+                    severity="MEDIUM",
+                    confidence=0.65,
+                ))
+
+        return findings
+
+    # ------------------------------------------------------------------
+    # USB HID keyboard decoding
+    # ------------------------------------------------------------------
+
+    # HID keycode → (unshifted char, shifted char)
+    # Covers the standard US keyboard HID usage table (0x04–0x38)
+    _HID_KEYMAP: dict[int, tuple[str, str]] = {
+        0x04: ("a", "A"), 0x05: ("b", "B"), 0x06: ("c", "C"),
+        0x07: ("d", "D"), 0x08: ("e", "E"), 0x09: ("f", "F"),
+        0x0A: ("g", "G"), 0x0B: ("h", "H"), 0x0C: ("i", "I"),
+        0x0D: ("j", "J"), 0x0E: ("k", "K"), 0x0F: ("l", "L"),
+        0x10: ("m", "M"), 0x11: ("n", "N"), 0x12: ("o", "O"),
+        0x13: ("p", "P"), 0x14: ("q", "Q"), 0x15: ("r", "R"),
+        0x16: ("s", "S"), 0x17: ("t", "T"), 0x18: ("u", "U"),
+        0x19: ("v", "V"), 0x1A: ("w", "W"), 0x1B: ("x", "X"),
+        0x1C: ("y", "Y"), 0x1D: ("z", "Z"),
+        0x1E: ("1", "!"), 0x1F: ("2", "@"), 0x20: ("3", "#"),
+        0x21: ("4", "$"), 0x22: ("5", "%"), 0x23: ("6", "^"),
+        0x24: ("7", "&"), 0x25: ("8", "*"), 0x26: ("9", "("),
+        0x27: ("0", ")"),
+        0x28: ("\n", "\n"),   # Enter
+        0x2A: ("\x08", "\x08"),  # Backspace
+        0x2B: ("\t", "\t"),   # Tab
+        0x2C: (" ", " "),     # Space
+        0x2D: ("-", "_"), 0x2E: ("=", "+"),
+        0x2F: ("[", "{"), 0x30: ("]", "}"),
+        0x31: ("\\", "|"),
+        0x33: (";", ":"), 0x34: ("'", '"'),
+        0x35: ("`", "~"),
+        0x36: (",", "<"), 0x37: (".", ">"), 0x38: ("/", "?"),
+    }
+    # Modifier byte bitmask for Shift (left or right)
+    _HID_SHIFT_MASK = 0x22   # bit 1 (Left Shift) | bit 5 (Right Shift)
+
+    def _decode_usb_hid(
+        self,
+        path: str,
+        packets,
+        flag_pattern: re.Pattern,
+    ) -> List[Finding]:
+        """Decode USB HID keyboard captures from a PCAP.
+
+        CTF challenges frequently include PCAP files containing raw USB HID
+        interrupt transfers from a keyboard.  Each USB URB (USB Request Block)
+        carries an 8-byte HID boot-protocol keyboard report:
+
+            Byte 0: modifier bitmask (Shift=0x02/0x20, Ctrl=0x01/0x10, …)
+            Byte 1: reserved (always 0x00)
+            Bytes 2–7: up to 6 simultaneous keycodes (0x00 = no key)
+
+        This method reconstructs the typed text by:
+
+        1. Selecting packets that look like USB HID interrupt IN transfers
+           (link-layer type 220 = USB, or ``URB_INTERRUPT`` in the scapy USB
+           layer, or raw 8-byte payloads on a USB capture).
+        2. Mapping each non-zero keycode using the US HID usage table.
+        3. Applying Shift modifier, stripping key-up events (duplicate
+           keycodes held across consecutive reports are emitted once).
+        4. Post-processing Backspace characters (\\x08) to simulate correct
+           edits.
+
+        Severity:
+        - HIGH + flag_match=True  — flag pattern found in decoded text
+        - HIGH (0.88)             — ≥ 4 printable characters decoded
+        - MEDIUM (0.60)           — USB HID packets detected but no text
+        """
+        findings: List[Finding] = []
+
+        hid_reports: list[bytes] = []
+
+        for pkt in packets:
+            try:
+                raw = bytes(pkt)
+                # Heuristic: look for 8-byte payloads consistent with HID
+                # boot-protocol keyboard reports in USB captures.
+                # scapy represents USB captures with a 27-64 byte USB URB
+                # prefix before the HID payload.  We search for the HID
+                # report at common offsets (27, 40, 64) and also try the
+                # Raw layer directly.
+                candidate: Optional[bytes] = None
+
+                if pkt.haslayer("Raw"):
+                    rdata = bytes(pkt["Raw"].load)
+                    if len(rdata) == 8:
+                        candidate = rdata
+                    elif len(rdata) >= 8:
+                        # USB URB prefix heuristic: HID data often at offset 27
+                        for off in (27, 40, 64):
+                            if len(rdata) >= off + 8:
+                                candidate = rdata[off: off + 8]
+                                break
+
+                if candidate is None:
+                    continue
+
+                # Validate: byte 1 must be 0x00 (reserved), keycodes 0x00–0x7F
+                if candidate[1] != 0x00:
+                    continue
+                if any(k > 0x7F for k in candidate[2:]):
+                    continue
+
+                hid_reports.append(candidate)
+            except Exception:
+                continue
+
+        if not hid_reports:
+            return findings
+
+        # Decode key events
+        typed: list[str] = []
+        prev_keys: set[int] = set()
+
+        for report in hid_reports:
+            modifier   = report[0]
+            shifted    = bool(modifier & self._HID_SHIFT_MASK)
+            cur_keys   = {k for k in report[2:] if k != 0x00}
+            new_keys   = cur_keys - prev_keys      # only newly pressed keys
+
+            for keycode in sorted(new_keys):
+                pair = self._HID_KEYMAP.get(keycode)
+                if pair:
+                    typed.append(pair[1] if shifted else pair[0])
+
+            prev_keys = cur_keys
+
+        # Apply backspace edits
+        text_chars: list[str] = []
+        for ch in typed:
+            if ch == "\x08":
+                if text_chars:
+                    text_chars.pop()
+            else:
+                text_chars.append(ch)
+        decoded_text = "".join(text_chars)
+
+        if not decoded_text.strip():
+            # We saw HID reports but decoded nothing meaningful
+            findings.append(self._finding(
+                path,
+                f"USB HID keyboard capture ({len(hid_reports)} reports)",
+                "HID reports found but no printable text decoded. "
+                "Check if the link-layer type is USB (DLT 220).",
+                severity="MEDIUM",
+                confidence=0.60,
+            ))
+            return findings
+
+        flag_found = self._check_flag(decoded_text, flag_pattern)
+        detail = (
+            f"HID reports decoded: {len(hid_reports)}\n"
+            f"Typed text ({len(decoded_text)} chars):\n{decoded_text[:800]}"
+        )
+        findings.append(self._finding(
+            path,
+            f"USB HID keyboard decoded: {decoded_text[:60]!r}",
+            detail,
+            severity="HIGH",
+            flag_match=flag_found,
+            confidence=0.95 if flag_found else 0.88,
+        ))
         return findings
 
     # ------------------------------------------------------------------

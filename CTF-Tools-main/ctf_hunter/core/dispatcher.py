@@ -201,16 +201,30 @@ def _run_dispatch(
     all_findings: List[Finding] = []
 
     # Always run generic
-    generic = GenericAnalyzer()
-    all_findings.extend(generic.analyze(path, flag_pattern, depth, ai_client))
+    try:
+        generic = GenericAnalyzer()
+        all_findings.extend(generic.analyze(path, flag_pattern, depth, ai_client))
+    except Exception as exc:
+        all_findings.append(Finding(
+            file=path, analyzer="generic",
+            title="Analyzer error in generic", severity="INFO",
+            detail=str(exc), confidence=0.1,
+        ))
 
     # Always-run analyzers
     always_run = ("encoding", "crypto", "classical_cipher", "forensics_timeline", "crypto_prng", "side_channel", "jwt")
     for key in always_run:
         if restrict_analyzers is not None and key not in restrict_analyzers:
             continue
-        analyzer = _ANALYZER_REGISTRY[key]()
-        all_findings.extend(analyzer.analyze(path, flag_pattern, depth, ai_client))
+        try:
+            analyzer = _ANALYZER_REGISTRY[key]()
+            all_findings.extend(analyzer.analyze(path, flag_pattern, depth, ai_client))
+        except Exception as exc:
+            all_findings.append(Finding(
+                file=path, analyzer=key,
+                title=f"Analyzer error in {key}", severity="INFO",
+                detail=str(exc), confidence=0.1,
+            ))
 
     # Type-specific analyzers
     for key in keys:

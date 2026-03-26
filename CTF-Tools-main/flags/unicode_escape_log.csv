@@ -1,0 +1,28 @@
+ID,File,Analyzer,Title,Severity,Offset,Confidence,FlagMatch,Detail
+f6d88ac1-0193-4bb5-8ec1-a36c9ea7ccb0,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/unicode_escape.txt,CryptoAnalyzer,Known-plaintext XOR recovery with prefix b'flag{',HIGH,,0.90,True,"Key=3a1951574d: flag{E$g}z""}
+/`8
+)g`O)a`/flagzE$g}|""}
+/h8
+)gdO)aa+flag{E$g},""}
+,78
+)gbO)a`~flag{	E$g}(""}
+.a8
+)gbO)ab+flagz	E$g},""}
+.`8
+)fbO)aaxflag{_E$g}*""}
+/d8
+)fdO)a`)0"
+a5a1fef5-d370-429c-9f48-338b3ca0acf5,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/unicode_escape.txt,CryptoAnalyzer,Known-plaintext XOR recovery with prefix b'FLAG{',INFO,,0.90,True,"Key=1a3971774d: FLAG{,eG},Z-}*@+8*	G@o	A@/FLAGz/eG},\-}*H+8*	GDo	AA+FLAG{.eG},-}*+8*	GBo	A@~FLAG{)eG},-}*A+8*	GBo	AB+FLAGz)eG},-}*@+8*	FBo	AAxFLAG{eG},
+-}*D+8*	FDo	A@)"
+6c51f4e1-15f4-4f2e-840c-c3280ae9e6a4,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/unicode_escape.txt,ForensicsTimelineAnalyzer,Timeline: 3 timestamp(s) extracted,INFO,,0.90,False,"Source               | Field                               | Raw Value              | DateTime (UTC)             | Anomaly
+--------------------------------------------------------------------------------------------------------------------------
+filesystem           | fs:mtime                            | 1774488865.8189242     | 2026-03-26T01:34:25.818924+00:00 | 
+filesystem           | fs:ctime                            | 1774489084.1269257     | 2026-03-26T01:38:04.126926+00:00 | 
+filesystem"
+25687bdc-56b0-433a-a72c-5acb63035cb9,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/unicode_escape.txt,CryptoAnalyzer,Possible XOR decryption with key derived from prefix b'DUCTF{',INFO,,0.55,False,Key=18207364704d: DUCTF{DUCTF.DUCTF|DUCTFzDUCTG/DUCTGxDUCTF(DUCTFtDUCTF~DUCTF+DUCTFyDUCTFxDUCTE+DUCTFxDUCTG~DUCTF~DUCTF|DUCTG}DUCTFxDUCTE+DUCTG~DUCTFxDUCTG|DUCTGxDUCTFxDUCTF(DUCTF~DUCTFxDUCTG~DUCTG)
+c42f9de6-21a9-4788-96d2-86de30dade30,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/unicode_escape.txt,ClassicalCipherAnalyzer,Possible Base64-std rotation (rot=55),MEDIUM,,0.44,False,"Rotation: 55 | Score: 0.444
+Plaintext: \399DD\399Dl\399D+\399DE\399Ek\399EC\399Dn\399DG\399DA\399Do\399DB\399DC\399Co\399DC\399EA\399DA\399D+\399E9\399DC\399Co\399EA\399DC\399E+\399EC\399DC\399Dn\399DA\399DC\399EA\399Em"
+f8fe8bfc-f2c8-4aef-ad3e-27162ecaa7ba,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/unicode_escape.txt,ClassicalCipherAnalyzer,Possible Base64-url rotation (rot=55),MEDIUM,,0.44,False,"Rotation: 55 | Score: 0.444
+Plaintext: \399DD\399Dl\399D-\399DE\399Ek\399EC\399Dn\399DG\399DA\399Do\399DB\399DC\399Co\399DC\399EA\399DA\399D-\399E9\399DC\399Co\399EA\399DC\399E-\399EC\399DC\399Dn\399DA\399DC\399EA\399Em"
+31eb8f18-acf2-4637-af56-2de869faf5b4,C:/Users/jacks/Downloads/CTF_Hunter-2-main/CTF_Hunter-2-main/CTF-Tools-main/flags/unicode_escape.txt,ClassicalCipherAnalyzer,"Possible Vigenère cipher (key_len=12, key='qbuqqbbqqqqq')",INFO,,0.40,False,"IC=0.6245 | Key: qbuqqbbqqqqq
+Plaintext: \e0066\t006i\e0061\e0067\t007a\e0075\e006o\e0069\e0063\e006e\a0064\e0065\e005e\t0065\e0073\e0063\e0061\e0070\e0065\e005e\a0073\e0065\e0071\t0075\t0065\e006o\e0063\e0065\e0073\e007c"
