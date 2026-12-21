@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-generate_flags.py — create all test flag files in flags/
-Run once from the flags/ directory: python generate_flags.py
+generate_flags.py — create all test flag files in samples/
+Run once from the samples/ directory: python generate_flags.py
 """
 import base64
 import hashlib

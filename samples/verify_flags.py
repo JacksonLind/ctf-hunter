@@ -2,7 +2,7 @@
 """
 verify_flags.py — sanity-check every flag file to confirm the flag is
 recoverable using the same techniques CTF Hunter applies.
-Run from the flags/ directory: python verify_flags.py
+Run from the samples/ directory: python verify_flags.py
 """
 import base64
 import io

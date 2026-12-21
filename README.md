@@ -1,6 +1,24 @@
 # CTF Hunter
 
-A desktop GUI tool for analyzing CTF (Capture The Flag) challenge files. CTF Hunter automatically detects file types and runs 19 specialized analyzers to uncover flags, hidden data, cryptographic patterns, steganography, and forensic artifacts. An integrated intelligence pipeline then scores every finding by confidence, correlates results across files, generates attack hypotheses, and can auto-produce exploit scripts — all without leaving the application.
+A desktop tool that triages CTF challenge files automatically. Drop in a file and CTF Hunter identifies its type, runs the analyzers that apply (23 in all: encodings, classical and modern crypto, stego, forensics, binaries, packet captures and more), then scores and links the findings into ranked attack hypotheses. For pwn and RSA hypotheses it can generate a working exploit script.
+
+I built it from patterns I kept hitting while competing with the Trinity University Cybersecurity Club. It's tested against challenges from EHAX, TamuCTF and TexSAW 2026; the writeups are in [ctf-writeups](https://github.com/JacksonLind/ctf-writeups).
+
+**Quick start**
+
+```bash
+cd ctf_hunter
+pip install -r requirements.txt
+python main.py                          # GUI
+python main.py --cli --depth deep challenge.bin   # headless
+```
+
+| Path | Contents |
+|------|----------|
+| `ctf_hunter/` | The application: `analyzers/`, `core/` (pipeline), `ui/` (PyQt6), `tests/` |
+| `ctf_hunter/tester/` | Known-answer challenge files with planted flags |
+| `samples/` | Scripts that generate and verify sample flag files |
+| `ROADMAP.md` | Planned analyzers, ordered by expected hit rate |
 
 ---
 
@@ -30,6 +48,11 @@ Drop any file into CTF Hunter and it immediately identifies the file type via ma
 | **PCAP** | Packet captures | Protocol summary, TCP stream reassembly, HTTP extraction, credential sniffing (HTTP Basic auth, login forms), file carving, flag pattern search, DNS covert channel detection; tshark fallback when scapy unavailable |
 | **Database** | SQLite databases | Table enumeration, schema inspection (PRAGMA table_info), row-by-row flag pattern search across all fields (up to 10,000 rows per table) |
 | **Disassembly** | ELF, PE executables | Radare2 (r2pipe) primary engine: per-function CFG, pseudo-C decompilation, xref-mapped string extraction, `.so`-specific analysis (DWARF debug info, constructors, LD_PRELOAD hooks), crypto constant fingerprinting (AES S-box, DES tables, SHA constants), symbol map (imports, exports, GOT); Capstone linear fallback when radare2 unavailable; x86/x64/ARM support; optional AI-powered assembly summary |
+| **JWT** | Always (scans for `eyJ…` tokens) | Decodes claims, flags timestamp anomalies, forges `alg:none` tokens, brute-forces weak HMAC secrets, tries RS256→HS256 key confusion with registered public keys |
+| **PRNG (MT19937)** | Text containing integer sequences | Flags weak `random`/`srand` usage; recovers full Mersenne Twister state from 624 outputs and predicts the next values; brute-forces small seeds |
+| **Side-channel** | Power traces (CSV, `.npy`, raw float) | Trace averaging, per-sample leakage (std-dev) mapping, peak-region detection and windowed bit decoding for DPA-style challenges |
+| **Git Forensics** | `.git` dirs, bundles, repo URLs | Enumerates refs (including PR refs), dangling commits and blobs; searches history for deleted flags |
+| **Saleae Logic (.sal)** | Logic analyzer captures | Parses digital channels, auto-detects baud rate, decodes UART (8N1 with fallbacks), then runs the decode pipeline on the output |
 | **Binary (static)** | ELF, PE executables | See Binary analyzer above |
 | **Dynamic (Frida)** | ELF, PE executables — *explicit only* | Runtime instrumentation via Frida: hooks dangerous imports (`system`, `execve`, `gets`, `strcpy`, `printf`, `read`, `mmap`, `mprotect`), detects self-modifying/RWX memory regions, traces file opens and exported `.so` function calls; 60-second wall-clock timeout; requires `frida` and `frida-tools` (optional) |
 
