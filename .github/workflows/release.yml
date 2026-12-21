@@ -1,0 +1,49 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows-build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        working-directory: ctf_hunter
+        run: pip install -r requirements.txt
+
+      - name: Build ctf_hunter.exe
+        working-directory: ctf_hunter
+        run: python build.py
+
+      - name: Rename artifact
+        shell: pwsh
+        run: Copy-Item ctf_hunter/dist/ctf_hunter.exe "ctf-hunter-${{ github.ref_name }}-windows.exe"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ctf-hunter-${{ github.ref_name }}-windows.exe
+          body: |
+            CTF Hunter ${{ github.ref_name }}: a desktop tool that triages CTF challenge files.
+
+            **Download:** `ctf-hunter-${{ github.ref_name }}-windows.exe` is a single executable with no Python install needed. On Linux or macOS, run it from source (see the README).
+            Some analyzers use external tools if they're installed (radare2, exiftool, tshark); without them, those analyzers fall back or skip.
+
+            **Highlights**
+            - 23 analyzers: encodings, classical and modern crypto (RSA attacks, MT19937 state recovery, JWT), steganography, forensics, binaries, packet captures
+            - Confidence-scored findings, recursive re-analysis of extracted data, and a shared key registry across files
+            - 30-rule hypothesis engine that ranks attack paths and can generate pwntools / RSA exploit scripts
+            - GUI and headless CLI (`--cli`) with JSON and CSV output
+
+            Built automatically from this tag by GitHub Actions.

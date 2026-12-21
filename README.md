@@ -1,5 +1,7 @@
 # CTF Hunter
 
+[![tests](https://github.com/JacksonLind/ctf-hunter/actions/workflows/tests.yml/badge.svg)](https://github.com/JacksonLind/ctf-hunter/actions/workflows/tests.yml)
+
 A desktop tool that triages CTF challenge files automatically. Drop in a file and CTF Hunter identifies its type, runs the analyzers that apply (23 in all: encodings, classical and modern crypto, stego, forensics, binaries, packet captures and more), then scores and links the findings into ranked attack hypotheses. For pwn and RSA hypotheses it can generate a working exploit script.
 
 I built it from patterns I kept hitting while competing with the Trinity University Cybersecurity Club. It's tested against challenges from EHAX, TamuCTF and TexSAW 2026; the writeups are in [ctf-writeups](https://github.com/JacksonLind/ctf-writeups).
