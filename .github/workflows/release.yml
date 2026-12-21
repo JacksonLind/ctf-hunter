@@ -20,7 +20,11 @@ jobs:
 
       - name: Install dependencies
         working-directory: ctf_hunter
-        run: pip install -r requirements.txt
+        # python-magic needs libmagic, which Windows lacks; python-magic-bin ships the DLLs
+        run: |
+          pip install -r requirements.txt
+          pip uninstall -y python-magic
+          pip install python-magic-bin
 
       - name: Build ctf_hunter.exe
         working-directory: ctf_hunter

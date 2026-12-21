@@ -406,6 +406,14 @@ def _handle_feedback_stats() -> int:
 
 def run_cli(argv: list[str] | None = None) -> int:
     """Run CTF Hunter in CLI mode.  Returns 0 on success, 1 on error."""
+    # Output contains non-ASCII symbols (e.g. arrows); Windows defaults redirected
+    # output to cp1252, which can't encode them. Force UTF-8 where possible.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     parser = build_parser()
     args = parser.parse_args(argv)
 

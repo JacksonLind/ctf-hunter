@@ -76,6 +76,7 @@ def main() -> None:
         "--workpath", str(build_path),
         "--specpath", str(build_path),
         "--add-data", f"{ROOT / 'wordlists'}{os.pathsep}wordlists",
+        "--add-data", f"{ROOT / 'data'}{os.pathsep}data",
         "--paths", str(ROOT),
         # imageio-ffmpeg: collect the entire package including the bundled
         # ffmpeg binary that lives in imageio_ffmpeg/binaries/.
